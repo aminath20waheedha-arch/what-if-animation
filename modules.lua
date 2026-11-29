@@ -10,6 +10,33 @@ local function root() local c = player.Character return c and c:FindFirstChild("
 local modules = {}
 local function add(def) def.on = false; table.insert(modules, def) end
 
+-- ============ CONFIG (saved to <executor workspace>/HackingBros/config.json) ============
+local HttpService = game:GetService("HttpService")
+local CONFIG_DIR, CONFIG_FILE = "HackingBros", "HackingBros/config.json"
+local config = { modules = {}, pos = { 20, 120 }, accent = { 220, 55, 55 }, title = "MODULES" }
+local frame -- set when the panel is built
+
+local function loadConfig()
+	if not (isfile and readfile and isfile(CONFIG_FILE)) then return end
+	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end)
+	if ok and type(data) == "table" then
+		for k, v in pairs(data) do config[k] = v end
+	end
+end
+
+local function saveConfig()
+	if not (writefile and makefolder) then return end
+	pcall(function()
+		if isfolder and not isfolder(CONFIG_DIR) then makefolder(CONFIG_DIR) end
+		config.modules = {}
+		for _, m in ipairs(modules) do config.modules[m.name] = { on = m.on, value = m.value } end
+		if frame then config.pos = { frame.Position.X.Offset, frame.Position.Y.Offset } end
+		writefile(CONFIG_FILE, HttpService:JSONEncode(config))
+	end)
+end
+loadConfig()
+local accent = Color3.fromRGB(config.accent[1], config.accent[2], config.accent[3])
+
 -- ============ MODULES (copy a block to add more) ============
 add{ name = "Speed", value = 50, default = 50,
 	enable = function(m)
@@ -75,9 +102,9 @@ add{ name = "Fly", value = 60, default = 60,
 local parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
 local gui = Instance.new("ScreenGui"); gui.Name = "Modules"; gui.ResetOnSpawn = false; gui.Parent = parent
 
-local frame = Instance.new("Frame")
+frame = Instance.new("Frame")
 frame.Size = UDim2.fromOffset(240, 40 + #modules * 38)
-frame.Position = UDim2.fromOffset(20, 120)
+frame.Position = UDim2.fromOffset(config.pos[1], config.pos[2])
 frame.BackgroundColor3 = Color3.fromRGB(10, 8, 8)
 frame.Active = true; frame.Draggable = true
 frame.Parent = gui
@@ -85,8 +112,8 @@ Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
 
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, 0, 0, 34); title.BackgroundTransparency = 1
-title.Text = "MODULES"; title.Font = Enum.Font.GothamBold; title.TextSize = 14
-title.TextColor3 = Color3.fromRGB(220, 55, 55); title.Parent = frame
+title.Text = tostring(config.title); title.Font = Enum.Font.GothamBold; title.TextSize = 14
+title.TextColor3 = accent; title.Parent = frame
 
 for i, m in ipairs(modules) do
 	local y = 36 + (i - 1) * 38
@@ -99,13 +126,15 @@ for i, m in ipairs(modules) do
 	btn.Text = m.name .. ": OFF"; btn.AutoButtonColor = false; btn.Parent = frame
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
 
-	btn.Activated:Connect(function()
-		m.on = not m.on
-		btn.Text = m.name .. (m.on and ": ON" or ": OFF")
-		btn.BackgroundColor3 = m.on and Color3.fromRGB(150, 35, 35) or Color3.fromRGB(24, 10, 10)
-		local ok, err = pcall(m.on and m.enable or m.disable, m)
+	function m.set(on)
+		m.on = on
+		btn.Text = m.name .. (on and ": ON" or ": OFF")
+		btn.BackgroundColor3 = on and accent or Color3.fromRGB(24, 10, 10)
+		local ok, err = pcall(on and m.enable or m.disable, m)
 		if not ok then warn("[" .. m.name .. "] " .. tostring(err)) end
-	end)
+		saveConfig()
+	end
+	btn.Activated:Connect(function() m.set(not m.on) end)
 
 	if m.value then
 		local box = Instance.new("TextBox")
@@ -113,14 +142,24 @@ for i, m in ipairs(modules) do
 		box.BackgroundColor3 = Color3.fromRGB(24, 10, 10)
 		box.Font = Enum.Font.Code; box.TextSize = 13
 		box.TextColor3 = Color3.fromRGB(245, 235, 235)
+		local saved = config.modules[m.name]
+		if saved and tonumber(saved.value) then m.value = tonumber(saved.value) end
 		box.Text = tostring(m.value); box.Parent = frame
 		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
 		box.FocusLost:Connect(function()
 			m.value = tonumber(box.Text) or m.default
 			box.Text = tostring(m.value)
+			saveConfig()
 		end)
 	end
 end
+
+-- restore saved on/off states, and save panel position after dragging
+for _, m in ipairs(modules) do
+	local saved = config.modules[m.name]
+	if saved and saved.on then m.set(true) end
+end
+frame.InputEnded:Connect(saveConfig)
 
 -- keep modules working after respawn
 player.CharacterAdded:Connect(function()
