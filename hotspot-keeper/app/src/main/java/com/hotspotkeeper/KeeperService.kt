@@ -15,12 +15,18 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 
-/** Foreground service: checks the hotspot every 20s (and on state-change broadcasts) and re-enables it. */
+/**
+ * Foreground service. Every 20s it asks "is the hotspot on?". If it's confident the answer is no, it turns
+ * it on. Because newer Android hides the hotspot state from apps, it also re-checks the real switch in
+ * Settings every few minutes (set in the app), which works even when the app can't tell.
+ */
 class KeeperService : Service() {
 
     companion object {
         const val PREFS = "keeper"
         const val KEY_ON = "enabled"
+        const val KEY_VERIFY_MIN = "verify_min"
+        const val DEFAULT_VERIFY_MIN = 3
         private const val CHANNEL = "keeper"
         private const val CHECK_MS = 20_000L
         private const val RETRY_COOLDOWN_MS = 45_000L
@@ -35,6 +41,10 @@ class KeeperService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastAttempt = 0L
+    private var lastVerify = System.currentTimeMillis()
+    private var lastState: Boolean? = null
+    private var warnedNoA11y = false
+    private var warnedUntrusted = false
     private var wake: PowerManager.WakeLock? = null
 
     private val loop = object : Runnable {
@@ -42,7 +52,10 @@ class KeeperService : Service() {
     }
 
     private val apReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context?, i: Intent?) { handler.postDelayed({ check() }, 3000) }
+        override fun onReceive(c: Context?, i: Intent?) {
+            AppLog.d("hotspot state broadcast received")
+            handler.postDelayed({ check() }, 3000)
+        }
     }
 
     override fun onCreate() {
@@ -61,17 +74,46 @@ class KeeperService : Service() {
             startForeground(1, n)
         }
         registerReceiver(apReceiver, IntentFilter("android.net.wifi.WIFI_AP_STATE_CHANGED"))
+        AppLog.d("keeper service started")
         handler.post(loop)
     }
 
     private fun check() {
-        if (HotspotControl.isOn(this)) return
+        val d = HotspotControl.detect(this)
+        if (lastState != d.on) {
+            AppLog.d("hotspot looks ${if (d.on) "ON" else "OFF"} via ${d.how}" + if (d.trusted) "" else " (not trusted)")
+            lastState = d.on
+        }
+        val svc = HotspotAccessibilityService.instance
+        if (svc == null) {
+            if (!warnedNoA11y) { AppLog.d("accessibility service is NOT enabled - can't turn the hotspot on"); warnedNoA11y = true }
+            return
+        }
+        warnedNoA11y = false
+
         val now = System.currentTimeMillis()
-        if (now - lastAttempt < RETRY_COOLDOWN_MS) return
-        val svc = HotspotAccessibilityService.instance ?: return // user hasn't enabled the accessibility service
-        lastAttempt = now
-        wakeScreen()
-        svc.enableHotspot()
+        val verifyMin = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_VERIFY_MIN, DEFAULT_VERIFY_MIN)
+        val verifyDue = verifyMin > 0 && now - lastVerify >= verifyMin * 60_000L
+
+        if (!d.trusted && !warnedUntrusted) {
+            AppLog.d("can't read hotspot state on this phone; relying on the Settings check every $verifyMin min")
+            warnedUntrusted = true
+        }
+
+        val confidentlyOff = d.trusted && !d.on
+        if (confidentlyOff) {
+            if (now - lastAttempt < RETRY_COOLDOWN_MS) return
+            lastAttempt = now
+            lastVerify = now
+            AppLog.d("hotspot is off -> turning it on")
+            wakeScreen()
+            svc.enableHotspot(false)
+        } else if (verifyDue) {
+            lastVerify = now
+            AppLog.d("periodic check of the hotspot switch")
+            wakeScreen()
+            svc.enableHotspot(true)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -88,6 +130,7 @@ class KeeperService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
+        AppLog.d("keeper service stopped")
         handler.removeCallbacksAndMessages(null)
         try { unregisterReceiver(apReceiver) } catch (_: Throwable) {}
         wake?.takeIf { it.isHeld }?.release()

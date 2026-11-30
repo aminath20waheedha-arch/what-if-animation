@@ -2,11 +2,16 @@ package com.hotspotkeeper
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.ViewGroup
@@ -19,6 +24,14 @@ class MainActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var toggle: Button
+    private lateinit var verifyBtn: Button
+    private lateinit var logView: TextView
+
+    private val ui = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() { refresh(); ui.postDelayed(this, 2000) }
+    }
+    private val verifyOptions = intArrayOf(0, 1, 3, 5, 15)
 
     private val prefs get() = getSharedPreferences(KeeperService.PREFS, Context.MODE_PRIVATE)
 
@@ -45,30 +58,57 @@ class MainActivity : Activity() {
         btn("2. Allow unrestricted battery use") {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         }
-        toggle = btn("3. Start keeping hotspot on") {
+        btn("3. Allow display over other apps (needed to work in background)") {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        toggle = btn("4. Start keeping hotspot on") {
             val on = !prefs.getBoolean(KeeperService.KEY_ON, false)
             prefs.edit().putBoolean(KeeperService.KEY_ON, on).apply()
             if (on) KeeperService.start(this) else KeeperService.stop(this)
         }
-        btn("Test: turn hotspot on now") {
-            HotspotAccessibilityService.instance?.enableHotspot()
+        verifyBtn = btn("") {
+            val cur = prefs.getInt(KeeperService.KEY_VERIFY_MIN, KeeperService.DEFAULT_VERIFY_MIN)
+            val next = verifyOptions[(verifyOptions.indexOf(cur) + 1).mod(verifyOptions.size)]
+            prefs.edit().putInt(KeeperService.KEY_VERIFY_MIN, next).apply()
         }
+        btn("Test: check / turn hotspot on now") {
+            val svc = HotspotAccessibilityService.instance
+            if (svc == null) AppLog.d("test: accessibility service is not enabled") else svc.enableHotspot(true)
+        }
+        btn("Copy log") {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("Hotspot Keeper log", AppLog.dump()))
+        }
+
+        logView = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setPadding(0, 24, 0, 0)
+        }
+        col.addView(logView)
 
         setContentView(ScrollView(this).apply { addView(col) })
     }
 
-    override fun onResume() { super.onResume(); refresh() }
+    override fun onResume() { super.onResume(); ui.post(tick) }
+    override fun onPause() { super.onPause(); ui.removeCallbacks(tick) }
 
     private fun refresh() {
         val a11y = HotspotAccessibilityService.instance != null
         val battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        val overlay = Settings.canDrawOverlays(this)
         val running = prefs.getBoolean(KeeperService.KEY_ON, false)
+        val verifyMin = prefs.getInt(KeeperService.KEY_VERIFY_MIN, KeeperService.DEFAULT_VERIFY_MIN)
+        val d = HotspotControl.detect(this)
         status.text = buildString {
-            appendLine("Hotspot now: " + if (HotspotControl.isOn(this@MainActivity)) "ON" else "OFF")
-            appendLine("Accessibility service: " + if (a11y) "enabled" else "NOT enabled (step 1)")
-            appendLine("Battery unrestricted: " + if (battery) "yes" else "no (step 2)")
-            appendLine("Keeper: " + if (running) "running" else "stopped")
+            appendLine("Hotspot (app's guess): " + (if (d.on) "ON" else "OFF") + if (d.trusted) "" else " (not reliable on this phone)")
+            appendLine("1 Accessibility service: " + if (a11y) "enabled" else "NOT enabled")
+            appendLine("2 Battery unrestricted: " + if (battery) "yes" else "no")
+            appendLine("3 Display over other apps: " + if (overlay) "allowed" else "NOT allowed")
+            appendLine("4 Keeper: " + if (running) "running" else "stopped")
         }
-        toggle.text = if (running) "3. Stop keeping hotspot on" else "3. Start keeping hotspot on"
+        toggle.text = if (running) "4. Stop keeping hotspot on" else "4. Start keeping hotspot on"
+        verifyBtn.text = if (verifyMin == 0) "Settings check: OFF (tap to change)" else "Settings check every $verifyMin min (tap to change)"
+        logView.text = "Log:\n" + AppLog.dump()
     }
 }
