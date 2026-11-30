@@ -26,10 +26,11 @@ class KeeperService : Service() {
         const val PREFS = "keeper"
         const val KEY_ON = "enabled"
         const val KEY_VERIFY_MIN = "verify_min"
-        const val DEFAULT_VERIFY_MIN = 3
+        const val DEFAULT_VERIFY_MIN = 15
         private const val CHANNEL = "keeper"
         private const val CHECK_MS = 20_000L
         private const val RETRY_COOLDOWN_MS = 45_000L
+        private const val MAX_COOLDOWN_MS = 15 * 60_000L
 
         fun start(ctx: Context) {
             val i = Intent(ctx, KeeperService::class.java)
@@ -45,6 +46,8 @@ class KeeperService : Service() {
     private var lastState: Boolean? = null
     private var warnedNoA11y = false
     private var warnedUntrusted = false
+    private var fails = 0
+    private var seenOutcomeAt = 0L
     private var wake: PowerManager.WakeLock? = null
 
     private val loop = object : Runnable {
@@ -92,6 +95,12 @@ class KeeperService : Service() {
         warnedNoA11y = false
 
         val now = System.currentTimeMillis()
+        val outcomeAt = HotspotAccessibilityService.outcomeAt
+        if (outcomeAt != seenOutcomeAt) {
+            seenOutcomeAt = outcomeAt
+            if (HotspotAccessibilityService.lastOutcome == 1) fails = 0 else { fails++; AppLog.d("attempt failed ($fails in a row); backing off") }
+        }
+        val cooldown = minOf(MAX_COOLDOWN_MS, RETRY_COOLDOWN_MS shl minOf(fails, 5))
         val verifyMin = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_VERIFY_MIN, DEFAULT_VERIFY_MIN)
         val verifyDue = verifyMin > 0 && now - lastVerify >= verifyMin * 60_000L
 
@@ -102,13 +111,14 @@ class KeeperService : Service() {
 
         val confidentlyOff = d.trusted && !d.on
         if (confidentlyOff) {
-            if (now - lastAttempt < RETRY_COOLDOWN_MS) return
+            if (now - lastAttempt < cooldown) return
             lastAttempt = now
             lastVerify = now
             AppLog.d("hotspot is off -> turning it on")
             wakeScreen()
             svc.enableHotspot(false)
-        } else if (verifyDue) {
+        } else if (verifyDue && !getSystemService(PowerManager::class.java).isInteractive) {
+            // Only recheck while the phone is idle (screen off), so it never interrupts you.
             lastVerify = now
             AppLog.d("periodic check of the hotspot switch")
             wakeScreen()

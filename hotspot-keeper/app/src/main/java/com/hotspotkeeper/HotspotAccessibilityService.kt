@@ -1,6 +1,9 @@
 package com.hotspotkeeper
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Handler
@@ -17,7 +20,11 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     companion object {
         @Volatile var instance: HotspotAccessibilityService? = null
-        private const val WINDOW_MS = 25_000L
+        /** 0 = none yet, 1 = hotspot confirmed on, 2 = gave up. KeeperService uses this to back off. */
+        @Volatile var lastOutcome = 0
+        @Volatile var outcomeAt = 0L
+        private const val WINDOW_MS = 30_000L
+        private const val CLICK_GAP_MS = 6_000L
         private val HOTSPOT = Regex("(?i)hotspot")
         private val NOT_HOTSPOT = Regex("(?i)bluetooth|usb|ethernet")
         private val HOTSPOT_ROW = Regex("(?i)(portable|mobile|wi-?fi)\\s*hotspot|hotspot")
@@ -27,11 +34,18 @@ class HotspotAccessibilityService : AccessibilityService() {
     @Volatile private var deadline = 0L
     @Volatile private var verifyMode = false
     private var lastRowClick = 0L
+    private var lastClickAt = 0L
+    private var clicks = 0
 
     private val ticker = object : Runnable {
         override fun run() {
             if (System.currentTimeMillis() > deadline) {
-                if (deadline != 0L) { AppLog.d("gave up after 25s (couldn't find/flip the switch)"); deadline = 0 }
+                if (deadline != 0L) {
+                    AppLog.d("gave up after 30s (couldn't find/flip the switch)")
+                    deadline = 0
+                    lastOutcome = 2; outcomeAt = System.currentTimeMillis()
+                    goBack()
+                }
                 return
             }
             attempt()
@@ -55,6 +69,8 @@ class HotspotAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now < deadline) return // already working on it
         verifyMode = verify
+        clicks = 0
+        lastClickAt = 0L
         deadline = now + WINDOW_MS
         AppLog.d("opening hotspot settings (verify=$verify)")
         openTetherSettings()
@@ -97,7 +113,14 @@ class HotspotAccessibilityService : AccessibilityService() {
         // 1) A hotspot switch that is visible: flip it if off.
         val sw = findHotspotSwitch(root)
         if (sw != null) {
-            if (sw.isChecked) finish("switch is on") else { AppLog.d("hotspot switch is off -> tapping it"); click(sw) }
+            if (sw.isChecked) { finish("switch is on"); return }
+            // One tap, then give the phone time to turn the hotspot on. Tapping again too soon would turn it back off.
+            val t = System.currentTimeMillis()
+            if (t - lastClickAt < CLICK_GAP_MS) return
+            lastClickAt = t
+            clicks++
+            AppLog.d("hotspot switch is off -> tapping it (try $clicks)")
+            if (clicks % 2 == 1) click(sw) else tapCenter(sw)
             return
         }
         // 2) Otherwise open the hotspot row (e.g. Pixel: "Hotspot & tethering" -> "Wi-Fi hotspot").
@@ -110,8 +133,25 @@ class HotspotAccessibilityService : AccessibilityService() {
     private fun finish(reason: String) {
         AppLog.d("hotspot is ON ($reason)")
         deadline = 0
+        lastOutcome = 1; outcomeAt = System.currentTimeMillis()
         handler.removeCallbacks(ticker)
-        handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_HOME) }, 800)
+        goBack()
+    }
+
+    /** Return to whatever you were doing (Back, not Home). */
+    private fun goBack() {
+        handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_BACK) }, 1500)
+        handler.postDelayed({
+            if (rootInActiveWindow?.packageName?.contains("settings", ignoreCase = true) == true) performGlobalAction(GLOBAL_ACTION_BACK)
+        }, 2400)
+    }
+
+    private fun tapCenter(n: AccessibilityNodeInfo) {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        val path = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build()
+        dispatchGesture(g, null, null)
     }
 
     private fun findHotspotSwitch(root: AccessibilityNodeInfo): AccessibilityNodeInfo? =

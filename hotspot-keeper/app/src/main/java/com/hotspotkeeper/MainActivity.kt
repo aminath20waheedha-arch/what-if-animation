@@ -31,7 +31,7 @@ class MainActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() { refresh(); ui.postDelayed(this, 2000) }
     }
-    private val verifyOptions = intArrayOf(0, 1, 3, 5, 15)
+    private val verifyOptions = intArrayOf(0, 5, 15, 30, 60)
 
     private val prefs get() = getSharedPreferences(KeeperService.PREFS, Context.MODE_PRIVATE)
 
@@ -108,7 +108,7 @@ class MainActivity : Activity() {
             appendLine("4 Keeper: " + if (running) "running" else "stopped")
         }
         toggle.text = if (running) "4. Stop keeping hotspot on" else "4. Start keeping hotspot on"
-        verifyBtn.text = if (verifyMin == 0) "Settings check: OFF (tap to change)" else "Settings check every $verifyMin min (tap to change)"
+        verifyBtn.text = if (verifyMin == 0) "Idle Settings check: OFF (tap to change)" else "Idle Settings check every $verifyMin min (tap to change)"
         logView.text = "Log:\n" + AppLog.dump()
     }
 }
