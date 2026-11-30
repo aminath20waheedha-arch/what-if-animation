@@ -65,16 +65,33 @@ Saves from earlier versions are imported once as "My World".
 `npx expo start --web` runs the same UI in a browser for quick checks. Storage falls back to
 localStorage there. Native is still the target.
 
-## Gestures
-- Edit: tap a part to select it (parts inside a Model select the Model). Turn on **Multi** to add
-  to the selection. One finger orbits, pinch zooms, two fingers pan.
-- Tools: Move (arrows), Scale (balls on each face; the opposite face stays fixed), Rotate (rings
-  with a ball handle each). Handles keep a constant size on screen (~70 px) and have larger
-  invisible hit spheres. Snap steps are 0.25/1/4 studs and 5/15/45/90°.
-- Play: thumbstick bottom-left, Jump bottom-right, drag anywhere else to turn the camera.
+## Editor (see docs/STUDIO_REFERENCE.md for the full spec and sources)
+- **Top bar:** FILE (Home, Save, Export, Publish, Window ▸, Toolbar ▸), Test / Test Here / Run ▾,
+  ▶ Play, ⏸ Pause, ■ Stop, the Home and Model tabs, Undo/Redo, Publish.
+- **Toolbar:** Select / Move / Scale / Rotate, World/Local, move and rotate snapping, Part ▾
+  (Block, Sphere, Wedge, Corner Wedge, Cylinder), Material ▾ (43 materials), Color ▾, Group ▾,
+  Lock ▾, Anchor ▾, window toggles, and Multi / Copy / Paste / Duplicate / Delete.
+  - Long-press an empty part of the toolbar for Collapse toolbar, Compact toolbar and Show
+    labels.
+  - Material, Color, Lock and Anchor have "Click object" paint modes.
+- **Explorer:**
+  - 28pt rows and the desktop service list;
+  - search with `Prop = value`, `is:Class`, dotted paths with `*` and `**`, and `and` / `or`;
+  - long-press a row for the context menu, and long-press then drag to reparent;
+  - ⊕ inserts an object into the selected container or service.
+- **Properties:** filter box, collapsible sections (Appearance, Data, Behavior, Collision, Part,
+  Transform), and Vector3 values as `x, y, z` with expandable X/Y/Z rows.
+- **Layout:** every window edge can be dragged. In landscape, Toolbox is docked left, Explorer
+  above Properties on the right, and Output under the 3D view. In portrait, the windows share a
+  bottom sheet whose top edge you can drag.
+- **Touch gestures:**
+  - one finger orbits, a pinch zooms, and two fingers pan;
+  - tap a part to select it; with the Move/Scale/Rotate tools, drag the handles;
+  - in Play: thumbstick bottom-left, Jump bottom-right, and drag anywhere else to turn the
+    camera.
 
 ## Status
-**Works and is covered by tests (49 tests):** journal (undo/redo/replay/compaction/persistence
+**Works and is covered by tests (64 tests):** Explorer search syntax, project index and thumbnails, journal (undo/redo/replay/compaction/persistence
 round-trip/v1 migration), edits (group/ungroup/copy/paste/duplicate/delete subtree), gizmo math,
 physics calibration (gravity, jump apex, walk speed, sleeping, respawn), exporter/chunking/
 reassembly, Worker request shape (mocked fetch), Vanilla mapping helpers, futsal layout contents.
