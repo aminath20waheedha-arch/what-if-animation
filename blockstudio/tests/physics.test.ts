@@ -45,12 +45,13 @@ describe('physics calibration', () => {
     w = insert(w, makePart('Block', 'Workspace', { position: [20, 10, 20], anchored: false }));
     w = insert(w, makePart('Wedge', 'Workspace', { position: [30, 10, 20], anchored: false }));
     w = insert(w, makePart('Cylinder', 'Workspace', { position: [40, 10, 20], anchored: false, size: [2, 2, 2] }));
+    w = insert(w, makePart('CornerWedge', 'Workspace', { position: [50, 10, 20], anchored: false, size: [2, 2, 2] }));
     w = insert(w, makePart('Block', 'Workspace', { position: [0, 50, 40], anchored: true }));
     const sim = new Sim(w);
     run(sim, 4);
     const ys = sim.dynamicIds.map((id) => sim.bodies.get(id)!.position.y);
     for (const y of ys) { expect(y).toBeGreaterThan(0); expect(y).toBeLessThan(2); }
-    expect(sim.sleepingCount()).toBeGreaterThanOrEqual(2); // the cylinder lies on its side and may still be rolling
+    expect(sim.sleepingCount()).toBeGreaterThanOrEqual(3); // the cylinder lies on its side and may still be rolling
     expect([...sim.bodies.values()].find((b) => b.position.y === 50)).toBeDefined();
   });
 

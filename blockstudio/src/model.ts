@@ -5,16 +5,25 @@
  */
 export type Vec3 = [number, number, number];
 
-export const SERVICES = ['Workspace', 'Lighting', 'ReplicatedStorage', 'ServerScriptService', 'StarterGui'] as const;
+/** Services in the order the desktop Explorer lists them (VoiceChatService is hidden there too). */
+export const SERVICES = [
+  'Workspace', 'Players', 'Lighting', 'MaterialService', 'ReplicatedFirst', 'ReplicatedStorage',
+  'ServerScriptService', 'ServerStorage', 'StarterGui', 'StarterPack', 'StarterPlayer', 'Teams',
+  'SoundService', 'TextChatService',
+] as const;
 export type ServiceName = (typeof SERVICES)[number];
 export type ClassName = ServiceName | 'Part' | 'SpawnLocation' | 'Model' | 'Folder';
 
-export const SHAPES = ['Block', 'Ball', 'Cylinder', 'Wedge'] as const;
+export const SHAPES = ['Block', 'Ball', 'Cylinder', 'Wedge', 'CornerWedge'] as const;
 export type Shape = (typeof SHAPES)[number];
 
+/** All 43 base materials, in the order of the Creator Docs materials table. */
 export const MATERIALS = [
-  'Plastic', 'SmoothPlastic', 'Wood', 'WoodPlanks', 'Slate', 'Concrete', 'Brick', 'Metal',
-  'DiamondPlate', 'Grass', 'Sand', 'Fabric', 'Ice', 'Marble', 'Granite', 'Neon', 'Glass',
+  'Asphalt', 'Basalt', 'Brick', 'Cardboard', 'Carpet', 'CeramicTiles', 'ClayRoofTiles', 'Cobblestone',
+  'Concrete', 'CorrodedMetal', 'CrackedLava', 'DiamondPlate', 'Fabric', 'Foil', 'ForceField', 'Glacier',
+  'Glass', 'Granite', 'Grass', 'Ground', 'Ice', 'LeafyGrass', 'Leather', 'Limestone', 'Marble', 'Metal',
+  'Mud', 'Neon', 'Pavement', 'Pebble', 'Plaster', 'Plastic', 'Rock', 'RoofShingles', 'Rubber', 'Salt',
+  'Sand', 'Sandstone', 'Slate', 'SmoothPlastic', 'Snow', 'Wood', 'WoodPlanks',
 ] as const;
 export type Material = (typeof MATERIALS)[number];
 
@@ -28,6 +37,7 @@ export interface PartProps {
   transparency: number; // 0..1
   anchored: boolean;
   canCollide: boolean;
+  locked: boolean; // BasePart.Locked: not selectable in the 3D view
 }
 
 export interface Instance {
@@ -46,7 +56,7 @@ export interface World {
 
 export const DEFAULT_PART_SIZE: Vec3 = [4, 1, 2];
 export const BASEPLATE_SIZE: Vec3 = [512, 20, 512];
-export const MIN_SIZE = 0.05;
+export const MIN_SIZE = 0.001; // BasePart.Size lower bound per the Creator Docs
 export const MAX_SIZE = 2048;
 
 export const PALETTE = [
@@ -65,7 +75,7 @@ export const isService = (c: ClassName) => (SERVICES as readonly string[]).inclu
 export const isContainer = (c: ClassName) => !isPartClass(c);
 
 export function defaultProps(shape: Shape = 'Block'): PartProps {
-  const size: Vec3 = shape === 'Ball' ? [2, 2, 2] : shape === 'Cylinder' ? [2, 2, 2] : [...DEFAULT_PART_SIZE];
+  const size: Vec3 = shape === 'Ball' ? [2, 2, 2] : shape === 'Cylinder' ? [2, 2, 2] : shape === 'CornerWedge' ? [2, 2, 2] : [...DEFAULT_PART_SIZE];
   return {
     shape,
     size,
@@ -76,6 +86,7 @@ export function defaultProps(shape: Shape = 'Block'): PartProps {
     transparency: 0,
     anchored: false, // Roblox default: new Parts are unanchored
     canCollide: true,
+    locked: false,
   };
 }
 

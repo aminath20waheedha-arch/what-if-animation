@@ -7,7 +7,7 @@ import { partsIn } from './edits';
 import { AXES, Axis, Ray, angleAround, closestOnAxis, moveDrafts, rayPlane, rotateDrafts, scaleDrafts, snap } from './gizmo';
 import { Draft } from './journal';
 import { Instance, Shape, Vec3, World, boundsOf, rotationMatrix, workspaceParts } from './model';
-import { Input, Sim } from './physics';
+import { CORNER_WEDGE_FACES, CORNER_WEDGE_VERTS, Input, Sim } from './physics';
 import { Batch, MatClass, buildBatches, sameItems } from './render';
 import { useShownWorld, useStudio } from './store';
 import { T } from './theme';
@@ -28,11 +28,24 @@ function wedgeGeometry(): THREE.BufferGeometry {
   return g;
 }
 
+function cornerWedgeGeometry(): THREE.BufferGeometry {
+  // Triangulates the same faces the physics shape uses (CORNER_WEDGE_FACES), at unit size.
+  const pos: number[] = [];
+  for (const f of CORNER_WEDGE_FACES) for (let k = 1; k + 1 < f.length; k++) {
+    for (const i of [f[0], f[k], f[k + 1]]) pos.push(...CORNER_WEDGE_VERTS[i].map((n) => n / 2));
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
 const GEOS: Record<Shape, THREE.BufferGeometry> = {
   Block: new THREE.BoxGeometry(1, 1, 1),
   Ball: new THREE.SphereGeometry(0.5, 20, 14),
   Cylinder: new THREE.CylinderGeometry(0.5, 0.5, 1, 20).rotateZ(-Math.PI / 2), // Roblox cylinders run along X
   Wedge: wedgeGeometry(),
+  CornerWedge: cornerWedgeGeometry(),
 };
 
 const matCache = new Map<string, THREE.MeshStandardMaterial>();

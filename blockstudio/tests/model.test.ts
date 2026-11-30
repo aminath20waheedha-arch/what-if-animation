@@ -24,6 +24,13 @@ describe('model', () => {
     expect(h[0]).toBeCloseTo(1);
     expect(h[2]).toBeCloseTo(2);
   });
+  it('lists services in desktop Explorer order and defaults Locked off', () => {
+    const w = starterWorld();
+    expect(w.order.slice(0, 4)).toEqual(['Workspace', 'Players', 'Lighting', 'MaterialService']);
+    expect(defaultProps().locked).toBe(false);
+    expect(defaultProps().material).toBe('Plastic');
+    expect(defaultProps().color).toBe('#a3a2a5'); // Plastic default colour (163, 162, 165)
+  });
   it('selection root climbs to the topmost model', () => {
     const w = starterWorld();
     expect(selectionRoot(w, 'spawn')).toBe('spawn');

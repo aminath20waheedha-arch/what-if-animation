@@ -64,6 +64,19 @@ function wedgeShape(s: Vec3): C.ConvexPolyhedron {
   return new C.ConvexPolyhedron({ vertices: v, faces });
 }
 
+/**
+ * Corner wedge: full bottom, one vertical edge at the (+X, -Z) corner rising to the apex, two
+ * sloped triangles down to the opposite edges. The exact Roblox corner is not documented; this
+ * matches the shared render geometry in Viewport.tsx (CORNER_WEDGE_FACES).
+ */
+export const CORNER_WEDGE_VERTS: Vec3[] = [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1], [1, 1, -1]];
+export const CORNER_WEDGE_FACES: number[][] = [[0, 1, 2, 3], [0, 4, 1], [1, 4, 2], [0, 3, 4], [3, 2, 4]];
+
+function cornerWedgeShape(s: Vec3): C.ConvexPolyhedron {
+  const v = CORNER_WEDGE_VERTS.map(([a, b, c]) => new C.Vec3((a * s[0]) / 2, (b * s[1]) / 2, (c * s[2]) / 2));
+  return new C.ConvexPolyhedron({ vertices: v, faces: CORNER_WEDGE_FACES });
+}
+
 export function shapeFor(inst: Instance): { shape: C.Shape; offset?: C.Quaternion } {
   const p = inst.props!;
   const s = p.size;
@@ -76,6 +89,7 @@ export function shapeFor(inst: Instance): { shape: C.Shape; offset?: C.Quaternio
       return { shape: new C.Cylinder(r, r, s[0], 12), offset: q };
     }
     case 'Wedge': return { shape: wedgeShape(s) };
+    case 'CornerWedge': return { shape: cornerWedgeShape(s) };
     default: return { shape: new C.Box(new C.Vec3(s[0] / 2, s[1] / 2, s[2] / 2)) };
   }
 }

@@ -30,6 +30,7 @@ export interface ExportedInstance {
   transparency?: number;
   anchored?: boolean;
   canCollide?: boolean;
+  locked?: boolean;
 }
 
 export interface WorldFile {
@@ -75,7 +76,7 @@ export function exportWorld(w: World, name = 'Untitled', now = new Date()): Worl
         const p = inst.props;
         Object.assign(e, {
           shape: p.shape, size: v3(p.size), position: v3(p.position), orientation: v3(p.orientation), color: p.color,
-          material: p.material, transparency: r3(p.transparency), anchored: p.anchored, canCollide: p.canCollide,
+          material: p.material, transparency: r3(p.transparency), anchored: p.anchored, canCollide: p.canCollide, locked: p.locked,
         });
       }
       out.push(e);

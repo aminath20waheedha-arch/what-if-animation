@@ -54,7 +54,7 @@ describe('drag drafts', () => {
   });
   it('never scales below the minimum size', () => {
     const p = makePart('Block', 'Workspace', { size: [1, 1, 1] });
-    expect(scaleDrafts(w, [p], 1, 1, -10)[0].after!.props!.size[1]).toBe(0.05);
+    expect(scaleDrafts(w, [p], 1, 1, -10)[0].after!.props!.size[1]).toBe(0.001);
   });
   it('rotates about a pivot', () => {
     const p = makePart('Block', 'Workspace', { position: [2, 0, 0] });

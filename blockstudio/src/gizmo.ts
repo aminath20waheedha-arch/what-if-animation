@@ -100,6 +100,12 @@ export function moveDrafts(w: World, parts: Instance[], axis: Axis, amount: numb
   });
 }
 
+/** Move along any unit direction (Local space uses the part's own axis). */
+export function moveAlongDrafts(w: World, parts: Instance[], dir: Vec3, amount: number): Draft[] {
+  if (!amount) return [];
+  return parts.map((p) => updateDraft(p, { ...p, props: { ...p.props!, position: addS(p.props!.position, dir, amount).map((v) => Math.round(v * 1000) / 1000) as Vec3 } }));
+}
+
 /**
  * Scale one face of a single part along its local axis (`sign` +1/-1 = which face). The
  * opposite face stays put, as in Studio. Multi-part selections scale each part the same way.

@@ -175,6 +175,7 @@ export function sanitizeInstance(raw: any): Instance | null {
       transparency: isNum(p.transparency) ? Math.min(1, Math.max(0, p.transparency)) : 0,
       anchored: p.anchored === true,
       canCollide: p.canCollide !== false,
+      locked: p.locked === true,
     };
   }
   return inst;

@@ -38,6 +38,9 @@ export const CANDIDATES = {
   home: ['home'], experiences: ['experiences', 'game'], templates: ['templates', 'template'], archive: ['archive'],
   more: ['more', 'kebab', 'ellipsis'], material: ['material', 'materialmanager'], color: ['color', 'colour', 'paint'],
   menu: ['menu', 'hamburger'], pause: ['pause'], lock: ['lock', 'locked'], chevronUp: ['chevronup'],
+  players: ['players'], flagTeams: ['teams'], sound: ['soundservice', 'sound'], chat: ['textchatservice', 'chat'],
+  cut: ['cut'], rename: ['rename'], search: ['search'], plusCircle: ['insertobject', 'insert'], paint: ['paint', 'brush'],
+  local: ['local', 'localspace'], stepForward: ['stepforward', 'step'], tag: ['tag', 'tags'],
 };
 
 /**

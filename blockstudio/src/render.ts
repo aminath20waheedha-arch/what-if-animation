@@ -12,10 +12,10 @@ export type MatClass = 'matte' | 'smooth' | 'metal' | 'neon' | 'glass';
 
 export function matClass(m: Material): MatClass {
   switch (m) {
-    case 'SmoothPlastic': case 'Marble': case 'Ice': return 'smooth';
-    case 'Metal': case 'DiamondPlate': return 'metal';
-    case 'Neon': return 'neon';
-    case 'Glass': return 'glass';
+    case 'SmoothPlastic': case 'Marble': case 'Ice': case 'Glacier': case 'CeramicTiles': return 'smooth';
+    case 'Metal': case 'DiamondPlate': case 'CorrodedMetal': case 'Foil': return 'metal';
+    case 'Neon': case 'CrackedLava': return 'neon';
+    case 'Glass': case 'ForceField': return 'glass';
     default: return 'matte';
   }
 }

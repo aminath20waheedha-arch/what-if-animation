@@ -36,13 +36,17 @@ local function getWithRetry(key: string): any
 	return nil
 end
 
-local SERVICES: { [string]: Instance } = {
-	Workspace = workspace,
-	Lighting = game:GetService("Lighting"),
-	ReplicatedStorage = game:GetService("ReplicatedStorage"),
-	ServerScriptService = game:GetService("ServerScriptService"),
-	StarterGui = game:GetService("StarterGui"),
-}
+-- Any service name BlockStudio writes as a parent (Workspace, Lighting, ReplicatedStorage,
+-- ServerStorage, StarterPack, ...). Unknown names resolve to nil and fall back to workspace.
+local function serviceFor(name: string): Instance?
+	if name == "Workspace" then
+		return workspace
+	end
+	local ok, svc = pcall(function()
+		return game:GetService(name)
+	end)
+	return ok and svc or nil
+end
 
 local SHAPES = {
 	Block = Enum.PartType.Block,
@@ -69,6 +73,8 @@ local function makeInstance(d: any): Instance?
 			;(part :: SpawnLocation).Duration = 0
 		elseif d.shape == "Wedge" then
 			part = Instance.new("WedgePart")
+		elseif d.shape == "CornerWedge" then
+			part = Instance.new("CornerWedgePart")
 		else
 			local p = Instance.new("Part")
 			p.Shape = SHAPES[d.shape] or Enum.PartType.Block
@@ -91,6 +97,7 @@ local function makeInstance(d: any): Instance?
 		part.Transparency = tonumber(d.transparency) or 0
 		part.Anchored = d.anchored == true
 		part.CanCollide = d.canCollide ~= false
+		part.Locked = d.locked == true
 		part.TopSurface = Enum.SurfaceType.Smooth
 		part.BottomSurface = Enum.SurfaceType.Smooth
 		inst = part
@@ -140,7 +147,7 @@ local function load()
 		end
 	end
 	for _, item in ipairs(pending) do
-		local service = SERVICES[item.parent]
+		local service = if byId[item.parent] then nil else serviceFor(item.parent)
 		if service then
 			item.inst.Parent = service
 		elseif not byId[item.parent] then
