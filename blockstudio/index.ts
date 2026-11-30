@@ -6,6 +6,11 @@ import { CrashBoundary, CrashScreen, installCrashHandler } from './src/crash';
 // instead of closing the app.
 installCrashHandler();
 
+// Backstop for Node-only APIs some libraries call at load time (e.g. three's deprecated CJS entry
+// calls process.emitWarning). React Native has a minimal `process`; give it a no-op.
+const proc = (globalThis as { process?: { emitWarning?: (...a: unknown[]) => void } }).process;
+if (proc && typeof proc.emitWarning !== 'function') proc.emitWarning = () => {};
+
 let Root: React.ComponentType;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
