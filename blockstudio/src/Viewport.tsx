@@ -11,6 +11,7 @@ import { CORNER_WEDGE_FACES, CORNER_WEDGE_VERTS, Input, Sim } from './physics';
 import { Batch, MatClass, buildBatches, sameItems } from './render';
 import { useShownWorld, useStudio } from './store';
 import { T } from './theme';
+import { crumb } from './breadcrumbs';
 
 // ---------- shared three.js resources ----------
 
@@ -177,6 +178,13 @@ function Bridge() {
   const { camera, invalidate } = useThree();
   bridge.camera = camera;
   bridge.invalidate = invalidate;
+  // Breadcrumbs for native crashes: first frames rendered.
+  const frames = useRef(0);
+  useFrame(() => {
+    frames.current++;
+    if (frames.current === 1) crumb('frame-1');
+    if (frames.current === 5) crumb('frames-ok');
+  });
   return null;
 }
 
@@ -465,7 +473,22 @@ function PlaySim({ sim, input, fps, paused }: { sim: React.MutableRefObject<Sim 
 
 export interface ViewportHandle { input: React.MutableRefObject<Input>; fps: React.MutableRefObject<number> }
 
-export function Viewport({ input, fps }: ViewportHandle) {
+export function Viewport(props: ViewportHandle) {
+  const safeMode = useStudio((s) => s.safeMode);
+  if (safeMode) return <SafeModeView />;
+  return <Viewport3D {...props} />;
+}
+
+function SafeModeView() {
+  return (
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: '#3a3f47', alignItems: 'center', justifyContent: 'center', padding: 24 }]}>
+      <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>3D view off (safe mode)</Text>
+      <Text style={{ color: '#c9ced6', fontSize: 12, marginTop: 6, textAlign: 'center' }}>Explorer, Properties and the toolbar still work. Turn safe mode off on the start page.</Text>
+    </View>
+  );
+}
+
+function Viewport3D({ input, fps }: ViewportHandle) {
   const world = useShownWorld();
   const committed = useStudio((s) => s.world);
   const selection = useStudio((s) => s.selection);
@@ -502,6 +525,7 @@ export function Viewport({ input, fps }: ViewportHandle) {
   }, [mode]);
 
   useEffect(() => { bridge.invalidate(); }, [world, selection, tool, showGrid]);
+  useEffect(() => { crumb('viewport-mount'); }, []);
 
   const gestures = useMemo(() => createGestures(size), []);
 
@@ -509,7 +533,23 @@ export function Viewport({ input, fps }: ViewportHandle) {
 
   return (
     <View style={StyleSheet.absoluteFill} onLayout={onLayout} {...gestures.panHandlers}>
-      <Canvas camera={{ fov: 70, near: 0.5, far: 6000 }} frameloop={mode === 'play' ? 'always' : 'demand'} gl={{ antialias: false }}>
+      <Canvas
+        camera={{ fov: 70, near: 0.5, far: 6000 }}
+        frameloop={mode === 'play' ? 'always' : 'demand'}
+        gl={{ antialias: false }}
+        // r3f's native Canvas lays a touch-capturing view over the GL surface; our own gesture
+        // layer (on the parent View) handles all input, so let touches pass through.
+        pointerEvents="none"
+        onCreated={(state) => {
+          crumb('gl-context');
+          try {
+            const gl = state.gl.getContext() as WebGL2RenderingContext;
+            const info = `GL: ${gl.getParameter(gl.VERSION)} | ${gl.getParameter(gl.SHADING_LANGUAGE_VERSION)} | ${gl.getParameter(gl.RENDERER)}`;
+            crumb(info);
+            useStudio.getState().log(info);
+          } catch (e) { crumb(`gl-info-failed: ${String(e)}`); }
+        }}
+      >
         <Bridge />
         <color attach="background" args={['#cfe8fa']} />
         <fog attach="fog" args={['#cfe8fa', 700, 2400]} />

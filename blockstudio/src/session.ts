@@ -12,6 +12,7 @@ import {
 import { useStudio } from './store';
 import { templateByKey } from './templates';
 import { makeThumb } from './thumbs';
+import { crumb } from './breadcrumbs';
 
 interface Session {
   screen: 'home' | 'editor';
@@ -57,6 +58,7 @@ export const useSession = create<Session>((set, get) => {
     },
 
     createFromTemplate: async (key) => {
+      crumb(`create:${key}`);
       try {
         const t = templateByKey(key);
         const id = newProjectId();
@@ -70,16 +72,19 @@ export const useSession = create<Session>((set, get) => {
         await saveProject(id, j);
         await commitIndex(addProject(get().index, m));
         useStudio.getState().loadJournal(j);
+        crumb('enter-editor');
         set({ projectId: id, screen: 'editor' });
         useStudio.getState().log(`New ${t.name} experience: ${m.name}`);
       } catch (e) { report(e); }
     },
 
     open: async (id) => {
+      crumb(`open:${id}`);
       try {
         const j = await loadProject(id);
         if (!j) throw new Error('Could not open this experience (file missing or damaged).');
         useStudio.getState().loadJournal(j);
+        crumb('enter-editor');
         set({ projectId: id, screen: 'editor' });
         useStudio.getState().log(`Opened ${meta(get().index, id)?.name ?? id}`);
       } catch (e) { report(e); }
@@ -96,6 +101,7 @@ export const useSession = create<Session>((set, get) => {
     closeToHome: async () => {
       try { await get().save(); } catch (e) { report(e); }
       useStudio.getState().setMode('edit');
+      crumb('home');
       set({ screen: 'home', projectId: null });
     },
 

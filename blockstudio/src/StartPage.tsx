@@ -8,6 +8,8 @@ import { TEMPLATES } from './templates';
 import { T, TOUCH } from './theme';
 import { Thumbnail } from './Thumbnail';
 import { makeThumb } from './thumbs';
+import { crumb } from './breadcrumbs';
+import { useStudio } from './store';
 
 type Section = 'home' | 'experiences' | 'templates' | 'archive';
 
@@ -81,6 +83,9 @@ export function StartPage() {
   const { createFromTemplate, rename, duplicate, setArchived, remove, open } = useSession.getState();
   const active = recent(index, false);
   const archived = recent(index, true);
+  const safeMode = useStudio((st) => st.safeMode);
+  const lastCrash = useStudio((st) => st.lastCrash);
+  React.useEffect(() => { crumb('home'); }, []);
   const cols = Math.max(2, Math.floor((width - (wide ? 200 : 0) - insets.left - insets.right - 24) / (CARD_W + 12)));
 
   const grid = (items: ProjectMeta[], empty: string) =>
@@ -97,6 +102,21 @@ export function StartPage() {
 
   const body = (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24 }}>
+      {lastCrash && (
+        <View style={s.crash}>
+          <Text style={s.crashTitle}>BlockStudio closed unexpectedly last time</Text>
+          <Text style={s.crashSub}>Last steps before it closed (please screenshot this and send it):</Text>
+          <Text style={s.crashLog} selectable>{lastCrash.slice(-8).join('\n')}</Text>
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+            {!safeMode && <Pressable style={[s.btn, { backgroundColor: T.accent }]} onPress={() => useStudio.getState().setSafeMode(true)}><Text style={s.btnText}>Turn on safe mode</Text></Pressable>}
+            <Pressable style={s.btn} onPress={() => useStudio.getState().dismissCrash()}><Text style={s.btnText}>Dismiss</Text></Pressable>
+          </View>
+        </View>
+      )}
+      <Pressable style={s.safeRow} onPress={() => useStudio.getState().setSafeMode(!safeMode)} accessibilityRole="switch" accessibilityState={{ checked: safeMode }}>
+        <View style={[s.safeBox, safeMode && { backgroundColor: T.accent, borderColor: T.accent }]}>{safeMode ? <Text style={s.safeMark}>✓</Text> : null}</View>
+        <Text style={s.safeText}>Safe mode: open experiences without the 3D view</Text>
+      </Pressable>
       {section === 'home' && (
         <>
           <SectionHeader title="My Recent Experiences" onSeeAll={active.length ? () => setSection('experiences') : undefined} />
@@ -236,4 +256,12 @@ const s = StyleSheet.create({
   input: { minHeight: TOUCH, backgroundColor: T.panelAlt, color: T.text, borderRadius: 6, paddingHorizontal: 10, borderWidth: 1, borderColor: T.divider, marginHorizontal: 8 },
   btn: { minHeight: TOUCH, minWidth: 80, paddingHorizontal: 14, borderRadius: 6, backgroundColor: T.tabOn, alignItems: 'center', justifyContent: 'center' },
   btnText: { color: '#fff', fontWeight: '700' },
+  crash: { backgroundColor: '#3a1f1f', borderColor: '#7a3434', borderWidth: 1, borderRadius: 8, padding: 12, marginBottom: 12 },
+  crashTitle: { color: '#ffb3b3', fontWeight: '800', fontSize: 14 },
+  crashSub: { color: '#e6c9c9', fontSize: 12, marginTop: 4 },
+  crashLog: { color: '#fff', fontFamily: 'monospace', fontSize: 11, marginTop: 6 },
+  safeRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36, marginBottom: 4 },
+  safeBox: { width: 20, height: 20, borderRadius: 4, borderWidth: 1.5, borderColor: T.dim, alignItems: 'center', justifyContent: 'center' },
+  safeMark: { color: '#fff', fontWeight: '900', fontSize: 12 },
+  safeText: { color: T.dim, fontSize: 13 },
 });

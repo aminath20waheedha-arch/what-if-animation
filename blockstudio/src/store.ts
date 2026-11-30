@@ -5,6 +5,7 @@ import {
 } from './journal';
 import { Instance, Material, PALETTE, Shape, World, boundsOf, children, isService, makeContainer, makePart, selectionRoot, starterWorld } from './model';
 import { rotateDrafts } from './gizmo';
+import { loadSettings, previousCrash, saveSettings } from './breadcrumbs';
 
 export type Tool = 'select' | 'move' | 'scale' | 'rotate';
 export type PanelName = 'explorer' | 'properties' | 'toolbox' | 'output';
@@ -55,6 +56,8 @@ interface State {
   collapsedSections: Record<string, boolean>;
   recentInserts: string[];
   incrementNames: boolean;
+  safeMode: boolean;
+  lastCrash: string[] | null;
   expandOnSelect: boolean;
   dirty: number; // bumps on every journal change; persistence watches it
 
@@ -91,6 +94,8 @@ interface State {
   selectParents: () => void;
   rotate90: (axis: 0 | 1) => void;
   setExplorerOption: (p: { incrementNames?: boolean; expandOnSelect?: boolean }) => void;
+  setSafeMode: (v: boolean) => void;
+  dismissCrash: () => void;
   /** Expand every ancestor so these ids are visible (Explorer "Expand hierarchy when selecting"). */
   revealInExplorer: (ids: string[]) => void;
   setExpandedDeep: (id: string, open: boolean) => void;
@@ -180,6 +185,8 @@ export const useStudio = create<State>((set, get) => {
     collapsedSections: {},
     recentInserts: [],
     incrementNames: false,
+    safeMode: loadSettings().safeMode,
+    lastCrash: previousCrash(),
     expandOnSelect: true,
     dirty: 0,
 
@@ -270,6 +277,8 @@ export const useStudio = create<State>((set, get) => {
       set({ selection: [...ps] });
     },
     setExplorerOption: (p) => set(p),
+    setSafeMode: (safeMode) => { set({ safeMode }); saveSettings({ safeMode }); },
+    dismissCrash: () => set({ lastCrash: null }),
     revealInExplorer: (ids) => {
       const { world, expanded } = get();
       const next = { ...expanded };

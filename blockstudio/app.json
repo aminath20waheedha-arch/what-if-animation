@@ -23,7 +23,15 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "extraProguardRules": "# expo-gl ships no consumer rules; R8 strips GLView's constructor and the app crashes when a\n# GLView is created in release builds (expo/expo#51948). Keep the whole module.\n-keep class expo.modules.gl.** { *; }"
+          }
+        }
+      ]
     ]
   }
 }
