@@ -15,6 +15,10 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (moduleName.endsWith('icons-local/manifest')) {
     return { type: 'sourceFile', filePath: fs.existsSync(MANIFEST) ? MANIFEST : STUB };
   }
+  // Web preview only: the DOM build of react-three-fiber has the same Canvas API as the native one.
+  if (platform === 'web' && moduleName === '@react-three/fiber/native') {
+    return (upstream ?? context.resolveRequest)(context, '@react-three/fiber', platform);
+  }
   return (upstream ?? context.resolveRequest)(context, moduleName, platform);
 };
 

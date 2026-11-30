@@ -54,6 +54,17 @@ URL, the publish token and a world id.
 | `roblox/` | Template place loader (Luau) |
 | `docs/PLAN.md` | Build plan and self-review |
 
+## Start page and projects
+The app opens on a start page like the desktop one: **New File**, Home / Experiences /
+Templates / Archive, a **My Recent Experiences** row (isometric thumbnails, ⋮ menu: open,
+rename, duplicate, archive, delete), and **Open a Template** (Baseplate, Classic Baseplate,
+Flat Terrain). Each experience is its own journal file. FILE → Home saves and goes back.
+Saves from earlier versions are imported once as "My World".
+
+## Web preview
+`npx expo start --web` runs the same UI in a browser for quick checks. Storage falls back to
+localStorage there. Native is still the target.
+
 ## Gestures
 - Edit: tap a part to select it (parts inside a Model select the Model). Turn on **Multi** to add
   to the selection. One finger orbits, pinch zooms, two fingers pan.
@@ -78,8 +89,8 @@ reassembly, Worker request shape (mocked fetch), Vanilla mapping helpers, futsal
 - The Vanilla pack itself. Its real file names and layout are unknown. The flow was tested with a
   generated placeholder sheet.
 
-**Acceptance test (futsal):** Toolbox → *Futsal setup* inserts the lobby, six duel pods and the
-pitch with two goals as one undoable action. Test → Publish sends it. The test suite builds the
+**Acceptance test (futsal):** the original brief's publish test. It's no longer in the Toolbox.
+The generator is in `src/prefabs.ts`. The test suite builds the
 same layout through the journal, exports it, chunks it, and pushes it through the Worker with a
 mocked Roblox API. A real publish still needs your Worker and universe. Game logic is out of
 scope.

@@ -11,7 +11,7 @@ export type RibbonTab = 'Home' | 'Model' | 'View' | 'Test';
 export type LogLevel = 'info' | 'warn' | 'error';
 export interface LogLine { id: number; time: number; level: LogLevel; text: string }
 
-export interface Snap { enabled: boolean; move: number; rotate: number }
+export interface Snap { enabled: boolean; rotateEnabled: boolean; move: number; rotate: number }
 
 interface State {
   journal: Journal;
@@ -80,7 +80,7 @@ export const useStudio = create<State>((set, get) => {
     multi: false,
     clipboard: null,
     tool: 'select',
-    snap: { enabled: true, move: 1, rotate: 15 },
+    snap: { enabled: true, rotateEnabled: true, move: 1, rotate: 15 },
     mode: 'edit',
     tab: 'Home',
     panels: { explorer: true, properties: true, toolbox: false, output: false },

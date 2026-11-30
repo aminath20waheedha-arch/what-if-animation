@@ -25,6 +25,7 @@ export interface Batch {
   shape: Shape;
   mat: MatClass;
   opacity: number; // 1 = opaque
+  big: boolean; // a single very large part (baseplate): drawn with the grid texture
   items: Instance[];
 }
 
@@ -56,7 +57,7 @@ export function buildBatches(w: World, hideIds?: Set<string>): Batch[] {
     const big = Math.max(p.size[0], p.size[2]) > CELL;
     const key = `${p.shape}|${mat}|${opacity}|${big ? 'big:' + id : cx + ',' + cz}`;
     let b = map.get(key);
-    if (!b) { b = { key, shape: p.shape, mat, opacity, items: [] }; map.set(key, b); }
+    if (!b) { b = { key, shape: p.shape, mat, opacity, big, items: [] }; map.set(key, b); }
     b.items.push(inst);
   }
   return [...map.values()];

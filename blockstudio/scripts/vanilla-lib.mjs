@@ -35,6 +35,9 @@ export const CANDIDATES = {
   anchor: ['anchor', 'anchored'], focus: ['focus', 'zoomto'], chevronRight: ['chevronright', 'expand'],
   chevronDown: ['chevrondown', 'collapse'], close: ['close'], plus: ['plus', 'add'], minus: ['minus'],
   grid: ['grid'], camera: ['camera'],
+  home: ['home'], experiences: ['experiences', 'game'], templates: ['templates', 'template'], archive: ['archive'],
+  more: ['more', 'kebab', 'ellipsis'], material: ['material', 'materialmanager'], color: ['color', 'colour', 'paint'],
+  menu: ['menu', 'hamburger'], pause: ['pause'], lock: ['lock', 'locked'], chevronUp: ['chevronup'],
 };
 
 /**

@@ -53,6 +53,85 @@ function materialFor(mat: MatClass, opacity: number): THREE.MeshStandardMaterial
   return m;
 }
 
+/**
+ * Baseplate texture: 8-stud tiles, light face with a darker outline, like the desktop baseplate.
+ * Built from bytes, so it works on native GL (no DOM canvas).
+ */
+function gridTexture(): THREE.DataTexture {
+  const N = 64;
+  const data = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const edge = x < 2 || y < 2 || x >= N - 2 || y >= N - 2;
+    const inner = x < 4 || y < 4 || x >= N - 4 || y >= N - 4;
+    const v = edge ? 150 : inner ? 236 : 255;
+    const i = (y * N + x) * 4;
+    data[i] = data[i + 1] = data[i + 2] = v;
+    data[i + 3] = 255;
+  }
+  const t = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 4;
+  t.needsUpdate = true;
+  return t;
+}
+const GRID_TEX = gridTexture();
+const TILE = 8; // studs per tile
+
+/** One material per big part, so each can have its own texture repeat. */
+function bigMaterial(mat: MatClass, opacity: number, size: Vec3, showGrid: boolean): THREE.MeshStandardMaterial {
+  const m = materialFor(mat, opacity).clone();
+  if (showGrid && mat !== 'neon') {
+    const tex = GRID_TEX.clone();
+    tex.repeat.set(size[0] / TILE, size[2] / TILE);
+    tex.needsUpdate = true;
+    m.map = tex;
+  }
+  return m;
+}
+
+function Sky() {
+  const geo = useMemo(() => {
+    const g = new THREE.SphereGeometry(2500, 32, 16);
+    const top = new THREE.Color('#3f87d9'), horizon = new THREE.Color('#cfe8fa');
+    const pos = g.getAttribute('position');
+    const cols = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const t = Math.max(0, pos.getY(i) / 2500);
+      c.copy(horizon).lerp(top, Math.pow(t, 0.6));
+      cols.set([c.r, c.g, c.b], i * 3);
+    }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    return g;
+  }, []);
+  const clouds = useMemo(() => {
+    const out: { p: Vec3; s: Vec3 }[] = [];
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < 14; i++) {
+      const a = rnd() * Math.PI * 2, d = 700 + rnd() * 900;
+      out.push({ p: [Math.cos(a) * d, 260 + rnd() * 220, Math.sin(a) * d], s: [160 + rnd() * 200, 22 + rnd() * 18, 90 + rnd() * 120] });
+    }
+    return out;
+  }, []);
+  return (
+    <group>
+      <mesh geometry={geo} renderOrder={-1}>
+        <meshBasicMaterial vertexColors side={THREE.BackSide} fog={false} depthWrite={false} />
+      </mesh>
+      {clouds.map((c, i) => (
+        <mesh key={i} position={c.p} scale={c.s}>
+          <sphereGeometry args={[0.5, 12, 8]} />
+          <meshBasicMaterial color="#ffffff" transparent opacity={0.92} fog={false} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
 const tmpM = new THREE.Matrix4();
 const tmpQ = new THREE.Quaternion();
 const tmpE = new THREE.Euler(0, 0, 0, 'YXZ'); // three's YXZ == Ry*Rx*Rz == Roblox orientation order
@@ -103,8 +182,13 @@ function CameraRig({ follow }: { follow: React.MutableRefObject<Sim | null> }) {
   return null;
 }
 
-function InstancedBatch({ batch, capacity }: { batch: Batch; capacity: number }) {
+function InstancedBatch({ batch, capacity, showGrid }: { batch: Batch; capacity: number; showGrid: boolean }) {
   const ref = useRef<THREE.InstancedMesh>(null);
+  const material = useMemo(
+    () => (batch.big ? bigMaterial(batch.mat, batch.opacity, batch.items[0].props!.size, showGrid) : materialFor(batch.mat, batch.opacity)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [batch.big, batch.mat, batch.opacity, showGrid, batch.big ? batch.items[0].props!.size.join(',') : ''],
+  );
   const last = useRef<Instance[]>([]);
   useLayoutEffect(() => {
     const mesh = ref.current;
@@ -127,18 +211,18 @@ function InstancedBatch({ batch, capacity }: { batch: Batch; capacity: number })
     bridge.batches.push(mesh);
     return () => { bridge.batches = bridge.batches.filter((m) => m !== mesh); };
   }, []);
-  return <instancedMesh ref={ref} args={[GEOS[batch.shape], materialFor(batch.mat, batch.opacity), capacity]} frustumCulled />;
+  return <instancedMesh ref={ref} args={[GEOS[batch.shape], material, capacity]} frustumCulled />;
 }
 
 const nextPow2 = (n: number) => 2 ** Math.ceil(Math.log2(Math.max(4, n)));
 
-function Parts({ world, hide }: { world: World; hide?: Set<string> }) {
+function Parts({ world, hide, showGrid = true }: { world: World; hide?: Set<string>; showGrid?: boolean }) {
   const batches = useMemo(() => buildBatches(world, hide), [world, hide]);
   return (
     <>
       {batches.map((b) => {
         const cap = nextPow2(b.items.length);
-        return <InstancedBatch key={b.key + ':' + cap} batch={b} capacity={cap} />;
+        return <InstancedBatch key={b.key + ':' + cap + (b.big ? ':' + showGrid : '')} batch={b} capacity={cap} showGrid={showGrid} />;
       })}
     </>
   );
@@ -196,8 +280,17 @@ const handleMat = (color: string, opacity = 0.95) => {
   return m;
 };
 
-/** Screen-constant handle scale: ~70 px across at fov 55 on a phone, well above 44 pt. */
-const handleScale = () => Math.max(0.6, cam.dist * 0.045);
+/**
+ * Handle scale so one handle unit is HANDLE_PT screen points at the handle's distance. The
+ * visible cone/ball is ~0.9 units across (~30 pt) and the invisible hit sphere 2.2 units (~70 pt).
+ */
+const HANDLE_PT = 32;
+function handleScale(camera: THREE.Camera, viewHeight: number, at: Vec3): number {
+  const pc = camera as THREE.PerspectiveCamera;
+  const d = Math.max(1, Math.hypot(pc.position.x - at[0], pc.position.y - at[1], pc.position.z - at[2]));
+  const studsPerPt = (2 * d * Math.tan(((pc.fov ?? 70) * Math.PI) / 360)) / Math.max(1, viewHeight);
+  return HANDLE_PT * studsPerPt;
+}
 
 function Handles({ world, selection, tool }: { world: World; selection: string[]; tool: string }) {
   const group = useRef<THREE.Group>(null);
@@ -211,13 +304,13 @@ function Handles({ world, selection, tool }: { world: World; selection: string[]
   }, [world, selection, parts, tool]);
 
   // Rebuild every frame so handles keep a constant on-screen size while zooming.
-  useFrame(() => {
+  useFrame((state) => {
     const g = group.current;
     if (!g) return;
     g.clear();
     bridge.handles = [];
     if (!layout) return;
-    const s = handleScale();
+    const s = handleScale(state.camera, state.size.height, layout.center);
     const add = (info: HandleInfo, pos: Vec3, geo: THREE.BufferGeometry, color: string, rot?: THREE.Quaternion) => {
       const vis = new THREE.Mesh(geo, handleMat(color));
       vis.renderOrder = 10;
@@ -391,17 +484,17 @@ export function Viewport({ input, fps }: ViewportHandle) {
 
   return (
     <View style={StyleSheet.absoluteFill} onLayout={onLayout} {...gestures.panHandlers}>
-      <Canvas camera={{ fov: 55, near: 0.5, far: 3000 }} frameloop={mode === 'play' ? 'always' : 'demand'} gl={{ antialias: false }}>
+      <Canvas camera={{ fov: 70, near: 0.5, far: 6000 }} frameloop={mode === 'play' ? 'always' : 'demand'} gl={{ antialias: false }}>
         <Bridge />
-        <color attach="background" args={['#a7d3f5']} />
-        <fog attach="fog" args={['#a7d3f5', 600, 2000]} />
-        <hemisphereLight args={['#ffffff', '#55606e', 0.9]} />
-        <directionalLight position={[60, 120, 40]} intensity={1.6} />
+        <color attach="background" args={['#cfe8fa']} />
+        <fog attach="fog" args={['#cfe8fa', 700, 2400]} />
+        <Sky />
+        <hemisphereLight args={['#ffffff', '#6b6f78', 1.1]} />
+        <directionalLight position={[60, 120, 40]} intensity={1.5} />
         <CameraRig follow={sim} />
-        {mode === 'edit' && showGrid && <gridHelper args={[512, 128, '#ffffff', '#8a8f99']} position={[0, 0.02, 0]} />}
         {mode === 'edit' ? (
           <>
-            <Parts world={world} />
+            <Parts world={world} showGrid={showGrid} />
             <SelectionBoxes world={world} selection={selection} />
             <Handles world={world} selection={selection} tool={tool} />
           </>
@@ -481,7 +574,7 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
         const { info } = drag;
         const w = st.world;
         if (info.kind === 'rotate') {
-          const deg = snap(angleAround(info.origin, info.dir, drag.start as Vec3, v as Vec3), st.snap.rotate, st.snap.enabled);
+          const deg = snap(angleAround(info.origin, info.dir, drag.start as Vec3, v as Vec3), st.snap.rotate, st.snap.rotateEnabled);
           drag.drafts = rotateDrafts(w, drag.parts, info.axis, deg, info.origin);
         } else {
           const raw = ((v as number) - (drag.start as number));

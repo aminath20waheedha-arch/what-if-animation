@@ -11,6 +11,10 @@ import { NumField, SmallButton, TextField, Toggle } from './widgets';
 
 // ---------------- Explorer ----------------
 
+const CLASS_TINT: Record<string, string> = {
+  Workspace: '#5aa9ff', Lighting: T.iLight, ReplicatedStorage: T.iStorage, ServerScriptService: T.iScript,
+  StarterGui: T.iGui, Model: T.iModel, Folder: T.iFolder, SpawnLocation: '#9fd36a',
+};
 const CLASS_ICON: Record<string, IconName> = {
   Workspace: 'workspace', Lighting: 'lighting', ReplicatedStorage: 'replicatedStorage',
   ServerScriptService: 'serverScriptService', StarterGui: 'starterGui', Model: 'model', Folder: 'folder', SpawnLocation: 'spawn',
@@ -64,7 +68,7 @@ export function Explorer() {
               {item.hasKids ? <Icon name={expanded[item.inst.id] ? 'chevronDown' : 'chevronRight'} size={16} color={T.dim} /> : null}
             </Pressable>
             <Pressable style={p.rowMain} onPress={() => onTap(item.inst)} accessibilityRole="button" accessibilityState={{ selected: sel }}>
-              <Icon name={icon} size={18} color={T.text} />
+              <Icon name={icon} size={18} color={item.inst.props && item.inst.className === 'Part' ? T.iPart : CLASS_TINT[item.inst.className] ?? T.text} />
               <Text style={p.rowText} numberOfLines={1}>{item.inst.name}</Text>
             </Pressable>
           </View>
@@ -192,7 +196,7 @@ export function Toolbox() {
           <Text style={p.cardText}>{b.shape}</Text>
         </Pressable>
       ))}
-      {PREFABS.map((pf) => (
+      {PREFABS.filter((pf) => pf.key !== 'futsal' && pf.key !== 'pitch').map((pf) => (
         <Pressable key={pf.key} style={p.card} onPress={() => insertInstances(pf.build(at()), `Insert ${pf.label}`)} accessibilityRole="button" accessibilityLabel={`Insert ${pf.label}`}>
           <Icon name={pf.key === 'spawn' ? 'spawn' : 'model'} size={30} />
           <Text style={p.cardText}>{pf.label}</Text>
@@ -223,6 +227,21 @@ export function Output() {
           </Text>
         )}
       />
+    </View>
+  );
+}
+
+// ---------------- Docked panel frame ----------------
+
+export function DockPanel({ title, onClose, children: kids }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <View style={p.dock}>
+      <View style={p.dockHead}>
+        <View style={{ width: TOUCH }} />
+        <Text style={p.dockTitle}>{title}</Text>
+        <Pressable style={p.close} onPress={onClose} accessibilityLabel={`Close ${title}`}><Icon name="close" size={16} color={T.dim} /></Pressable>
+      </View>
+      <View style={{ flex: 1 }}>{kids}</View>
     </View>
   );
 }
@@ -289,5 +308,8 @@ const p = StyleSheet.create({
   hostTabOn: { backgroundColor: T.accentDim },
   hostTabText: { color: T.dim, fontWeight: '700', fontSize: 13 },
   close: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
+  dock: { flex: 1, backgroundColor: T.panel },
+  dockHead: { flexDirection: 'row', alignItems: 'center', backgroundColor: T.panelHeader, borderBottomWidth: 1, borderBottomColor: T.border, height: 36 },
+  dockTitle: { flex: 1, textAlign: 'center', color: T.dim, fontSize: 13, fontWeight: '600' },
 });
 
