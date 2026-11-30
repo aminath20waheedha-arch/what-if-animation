@@ -291,7 +291,7 @@ const AXIS_COLORS = [T.axisX, T.axisY, T.axisZ];
 const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 const coneGeo = new THREE.ConeGeometry(0.45, 1, 16);
 const ballGeo = new THREE.SphereGeometry(0.45, 16, 12);
-const hitGeo = new THREE.SphereGeometry(1.1, 8, 6); // large invisible finger target
+const hitGeo = new THREE.SphereGeometry(2.3, 8, 6); // invisible finger target, ≈ 78 pt across
 const ringGeo = new THREE.TorusGeometry(1, 0.015, 6, 64);
 const handleMats = new Map<string, THREE.MeshBasicMaterial>();
 const handleMat = (color: string, opacity = 0.95) => {
@@ -303,9 +303,9 @@ const handleMat = (color: string, opacity = 0.95) => {
 
 /**
  * Handle scale so one handle unit is HANDLE_PT screen points at the handle's distance. The
- * visible cone/ball is ~0.9 units across (~30 pt) and the invisible hit sphere 2.2 units (~70 pt).
+ * visible cone/ball is ~0.9 units across (~15 pt) and the invisible hit sphere 4.6 units (~78 pt).
  */
-const HANDLE_PT = 32;
+const HANDLE_PT = 17; // visible arrow/ball ≈ 15–17 pt, close to the desktop draggers
 function handleScale(camera: THREE.Camera, viewHeight: number, at: Vec3): number {
   const pc = camera as THREE.PerspectiveCamera;
   const d = Math.max(1, Math.hypot(pc.position.x - at[0], pc.position.y - at[1], pc.position.z - at[2]));
@@ -500,6 +500,9 @@ function Viewport3D({ input, fps }: ViewportHandle) {
   const paused = useStudio((s) => s.paused);
   const dragReadout = useStudio((s) => s.dragReadout);
   const paint = useStudio((s) => s.paint);
+  // While a handle is held, render every frame: on Android, on-demand invalidation from inside
+  // a touch stream can be starved until release, so the part only appeared to move afterwards.
+  const dragging = useStudio((s) => s.live !== null);
   const size = useRef({ w: 1, h: 1 });
   const sim = useRef<Sim | null>(null);
 
@@ -535,7 +538,7 @@ function Viewport3D({ input, fps }: ViewportHandle) {
     <View style={StyleSheet.absoluteFill} onLayout={onLayout} {...gestures.panHandlers}>
       <Canvas
         camera={{ fov: 70, near: 0.5, far: 6000 }}
-        frameloop={mode === 'play' ? 'always' : 'demand'}
+        frameloop={mode === 'play' || dragging ? 'always' : 'demand'}
         gl={{ antialias: false }}
         // r3f's native Canvas lays a touch-capturing view over the GL surface; our own gesture
         // layer (on the parent View) handles all input, so let touches pass through.
@@ -617,6 +620,7 @@ interface Drag { info: HandleInfo; parts: Instance[]; start: number | Vec3; draf
 
 function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) {
   let drag: Drag | null = null;
+  let liveQueued = false;
   let last: { x: number; y: number } | null = null;
   let pinch: { d: number; cx: number; cy: number } | null = null;
   let start = { x: 0, y: 0, t: 0 };
@@ -679,7 +683,14 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
           const signed = info.kind === 'move' ? amount * info.sign : amount;
           st.setDragReadout(`${info.kind === 'move' ? 'Move' : 'Scale'} ${axisName}${st.space === 'local' || info.kind === 'scale' ? ' (local)' : ''} ${signed >= 0 ? '+' : ''}${r3(signed)} studs`);
         }
-        st.beginLive(drag.drafts);
+        // Coalesce to one preview update per frame so slow phones aren't flooded with re-renders.
+        if (!liveQueued) {
+          liveQueued = true;
+          requestAnimationFrame(() => {
+            liveQueued = false;
+            if (drag) { useStudio.getState().beginLive(drag.drafts); bridge.invalidate(); }
+          });
+        }
         return;
       }
       if (touches.length >= 2) {

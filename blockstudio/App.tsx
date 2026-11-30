@@ -41,6 +41,15 @@ function Editor() {
   const [sheetOpen, setSheetOpen] = useState(true);
   const [sheet, setSheet] = useState<SheetKind>(null);
   useAutosave();
+  // All hooks must run before the Play-mode early return below (React requires the same hooks
+  // on every render; putting these after it crashed Play with "Rendered fewer hooks").
+  const layout = useStudio((s) => s.layout);
+  const propsTitle = usePropertiesTitle();
+  const setLayout = useStudio((s) => s.setLayout);
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  // Value at drag start; splitters report total movement since then.
+  const base = useRef(0);
+  const rightH = useRef(1);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -61,13 +70,6 @@ function Editor() {
   }
 
   const anyPanel = Object.values(panels).some(Boolean);
-  const layout = useStudio((s) => s.layout);
-  const propsTitle = usePropertiesTitle();
-  const setLayout = useStudio((s) => s.setLayout);
-  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-  // Value at drag start; splitters report total movement since then.
-  const base = useRef(0);
-  const rightH = useRef(1);
 
   return (
     <View style={st.root}>
