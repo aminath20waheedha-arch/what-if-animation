@@ -12,6 +12,9 @@ import { T } from './theme';
  */
 export function PlayControls({ input, fps }: { input: React.MutableRefObject<Input>; fps: React.MutableRefObject<number> }) {
   const setMode = useStudio((s) => s.setMode);
+  const playMode = useStudio((s) => s.playMode);
+  const paused = useStudio((s) => s.paused);
+  const setPaused = useStudio((s) => s.setPaused);
   const insets = useSafeAreaInsets();
   const knob = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const R = 56;
@@ -40,12 +43,16 @@ export function PlayControls({ input, fps }: { input: React.MutableRefObject<Inp
   return (
     <>
       <View style={[c.top, { top: insets.top + 8, right: insets.right + 8 }]}>
-        <Text style={c.fps}>{fpsText} fps</Text>
-        <Pressable style={c.stop} onPress={() => setMode('edit')} accessibilityRole="button" accessibilityLabel="Stop">
+        <Text style={c.fps}>{paused ? 'Paused' : `${fpsText} fps`}</Text>
+        <Pressable style={c.pause} onPress={() => setPaused(!paused)} accessibilityRole="button" accessibilityLabel={paused ? 'Resume' : 'Pause'}>
+          <Icon name={paused ? 'play' : 'pause'} size={18} color="#fff" />
+        </Pressable>
+        <Pressable style={c.stop} onPress={() => { setPaused(false); setMode('edit'); }} accessibilityRole="button" accessibilityLabel="Stop">
           <Icon name="stop" size={20} color="#fff" />
           <Text style={c.stopText}>Stop</Text>
         </Pressable>
       </View>
+      {playMode !== 'run' && (<>
       <View style={[c.joyZone, { left: insets.left + 16, bottom: insets.bottom + 24 }]} {...pad.panHandlers} accessibilityLabel="Movement thumbstick">
         <View style={c.joyBase}>
           <Animated.View style={[c.joyKnob, { transform: knob.getTranslateTransform() }]} pointerEvents="none" />
@@ -59,6 +66,7 @@ export function PlayControls({ input, fps }: { input: React.MutableRefObject<Inp
       >
         <Text style={c.jumpText}>JUMP</Text>
       </Pressable>
+      </>)}
     </>
   );
 }
@@ -68,6 +76,7 @@ const c = StyleSheet.create({
   fps: { color: '#fff', backgroundColor: 'rgba(0,0,0,0.4)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, fontVariant: ['tabular-nums'] },
   stop: { minHeight: 44, minWidth: 88, borderRadius: 10, backgroundColor: T.danger, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 12 },
   stopText: { color: '#fff', fontWeight: '800' },
+  pause: { width: 44, height: 44, borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },
   joyZone: { position: 'absolute', width: 170, height: 170, alignItems: 'center', justifyContent: 'center' },
   joyBase: { width: 140, height: 140, borderRadius: 70, backgroundColor: 'rgba(0,0,0,0.28)', borderWidth: 2, borderColor: 'rgba(255,255,255,0.35)', alignItems: 'center', justifyContent: 'center' },
   joyKnob: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(255,255,255,0.85)' },

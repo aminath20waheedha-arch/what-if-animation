@@ -314,8 +314,8 @@ export function Explorer() {
 }
 
 const x = StyleSheet.create({
-  searchBar: { flexDirection: 'row', alignItems: 'center', height: 32, marginHorizontal: 6, marginVertical: 4, paddingLeft: 8, borderRadius: 4, backgroundColor: T.panelAlt, borderWidth: 1, borderColor: T.divider, gap: 6 },
-  searchInput: { flex: 1, color: T.text, fontSize: 12, paddingVertical: 0, height: 30 },
+  searchBar: { flexDirection: 'row', alignItems: 'center', height: 32, overflow: 'hidden', marginHorizontal: 6, marginVertical: 4, paddingLeft: 8, borderRadius: 4, backgroundColor: T.panelAlt, borderWidth: 1, borderColor: T.divider, gap: 6 },
+  searchInput: { flex: 1, minWidth: 0, color: T.text, fontSize: 12, paddingVertical: 0, height: 30 },
   barBtn: { width: 32, height: 30, alignItems: 'center', justifyContent: 'center' },
   resultCount: { color: T.faint, fontSize: 11, paddingHorizontal: 10, paddingBottom: 2 },
   row: { height: ROW, flexDirection: 'row', alignItems: 'center', paddingRight: 4, gap: 6 },

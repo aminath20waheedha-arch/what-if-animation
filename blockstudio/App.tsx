@@ -7,11 +7,13 @@ import { Icon, vanillaActive } from './src/icons';
 import { DockPanel, Explorer, Output, PanelHost, Properties, Toolbox } from './src/Panels';
 import { Input } from './src/physics';
 import { Ribbon } from './src/Ribbon';
+import { Splitter } from './src/Splitter';
 import { useSession } from './src/session';
 import { StartPage } from './src/StartPage';
 import { useStudio } from './src/store';
 import { T, TOUCH } from './src/theme';
 import { Viewport } from './src/Viewport';
+import { usePropertiesTitle } from './src/PropertiesPanel';
 import { SheetKind, WorldSheet } from './src/WorldSheet';
 
 /** Debounced autosave of the open project after every journal change. */
@@ -59,7 +61,13 @@ function Editor() {
   }
 
   const anyPanel = Object.values(panels).some(Boolean);
-  const dockW = Math.min(320, Math.round(width * 0.32));
+  const layout = useStudio((s) => s.layout);
+  const propsTitle = usePropertiesTitle();
+  const setLayout = useStudio((s) => s.setLayout);
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  // Value at drag start; splitters report total movement since then.
+  const base = useRef(0);
+  const rightH = useRef(1);
 
   return (
     <View style={st.root}>
@@ -69,24 +77,35 @@ function Editor() {
       {landscape ? (
         <View style={{ flex: 1, flexDirection: 'row', paddingBottom: insets.bottom }}>
           {panels.toolbox && (
-            <View style={[st.dockLeft, { width: dockW, paddingLeft: insets.left }]}>
-              <DockPanel title="Toolbox" onClose={() => togglePanel('toolbox')}><Toolbox /></DockPanel>
-            </View>
+            <>
+              <View style={[st.dockLeft, { width: layout.leftW + insets.left, paddingLeft: insets.left }]}>
+                <DockPanel title="Toolbox" onClose={() => togglePanel('toolbox')}><Toolbox /></DockPanel>
+              </View>
+              <Splitter direction="vertical" onStart={() => { base.current = layout.leftW; }} onDrag={(d) => setLayout({ leftW: clamp(base.current + d, 160, width * 0.4) })} />
+            </>
           )}
           <View style={{ flex: 1 }}>
             <View style={{ flex: 1 }}><Viewport input={input} fps={fps} /></View>
             {panels.output && (
-              <View style={st.outputDock}>
-                <DockPanel title="Output" onClose={() => togglePanel('output')}><Output /></DockPanel>
-              </View>
+              <>
+                <Splitter direction="horizontal" onStart={() => { base.current = layout.outputH; }} onDrag={(d) => setLayout({ outputH: clamp(base.current - d, 60, height * 0.6) })} />
+                <View style={{ height: layout.outputH }}>
+                  <DockPanel title="Output" onClose={() => togglePanel('output')}><Output /></DockPanel>
+                </View>
+              </>
             )}
           </View>
           {(panels.explorer || panels.properties) && (
-            <View style={[st.dockRight, { width: dockW, paddingRight: insets.right }]}>
-              {panels.explorer && <View style={{ flex: 1 }}><DockPanel title="Explorer" onClose={() => togglePanel('explorer')}><Explorer /></DockPanel></View>}
-              {panels.explorer && panels.properties && <View style={st.splitter} />}
-              {panels.properties && <View style={{ flex: 1.2 }}><DockPanel title="Properties" onClose={() => togglePanel('properties')}><Properties /></DockPanel></View>}
-            </View>
+            <>
+              <Splitter direction="vertical" onStart={() => { base.current = layout.rightW; }} onDrag={(d) => setLayout({ rightW: clamp(base.current - d, 170, width * 0.5) })} />
+              <View style={[st.dockRight, { width: layout.rightW + insets.right, paddingRight: insets.right }]} onLayout={(e) => { rightH.current = e.nativeEvent.layout.height; }}>
+                {panels.explorer && <View style={{ flex: panels.properties ? layout.explorerFrac : 1 }}><DockPanel title="Explorer" onClose={() => togglePanel('explorer')}><Explorer /></DockPanel></View>}
+                {panels.explorer && panels.properties && (
+                  <Splitter direction="horizontal" onStart={() => { base.current = layout.explorerFrac; }} onDrag={(d) => setLayout({ explorerFrac: clamp(base.current + d / rightH.current, 0.15, 0.85) })} />
+                )}
+                {panels.properties && <View style={{ flex: panels.explorer ? 1 - layout.explorerFrac : 1 }}><DockPanel title={propsTitle} onClose={() => togglePanel('properties')}><Properties /></DockPanel></View>}
+              </View>
+            </>
           )}
         </View>
       ) : (
@@ -94,16 +113,19 @@ function Editor() {
           <View style={{ flex: 1 }}>
             <Viewport input={input} fps={fps} />
             {!(sheetOpen && anyPanel) && (
-              <Pressable style={[st.fab, { right: insets.right + 12, bottom: insets.bottom + 12 }]} onPress={() => setSheetOpen(true)} accessibilityLabel="Show panels">
-                <Icon name="explorer" size={20} color="#fff" />
-                <Text style={{ color: '#fff', fontWeight: '700' }}>Panels</Text>
+              <Pressable style={[st.fab, { right: insets.right + 12, bottom: insets.bottom + 12 }]} onPress={() => setSheetOpen(true)} accessibilityLabel="Show windows">
+                <Icon name="explorer" size={18} color="#fff" />
+                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Windows</Text>
               </Pressable>
             )}
           </View>
           {sheetOpen && anyPanel && (
-            <View style={[st.bottom, { height: Math.round(height * 0.42), paddingBottom: insets.bottom }]}>
-              <PanelHost onClose={() => setSheetOpen(false)} />
-            </View>
+            <>
+              <Splitter direction="horizontal" onStart={() => { base.current = layout.sheetFrac; }} onDrag={(d) => setLayout({ sheetFrac: clamp(base.current - d / height, 0.18, 0.75) })} />
+              <View style={[st.bottom, { height: Math.round(height * layout.sheetFrac), paddingBottom: insets.bottom }]}>
+                <PanelHost onClose={() => setSheetOpen(false)} />
+              </View>
+            </>
           )}
         </View>
       )}
@@ -137,5 +159,5 @@ const st = StyleSheet.create({
   splitter: { height: 2, backgroundColor: T.border },
   outputDock: { height: 150, borderTopWidth: 1, borderTopColor: T.border },
   bottom: { borderTopWidth: 1, borderTopColor: T.border, backgroundColor: T.panel },
-  fab: { position: 'absolute', minHeight: TOUCH, paddingHorizontal: 14, borderRadius: 22, backgroundColor: T.accent, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  fab: { position: 'absolute', minHeight: 40, paddingHorizontal: 12, borderRadius: 20, backgroundColor: T.accent, flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

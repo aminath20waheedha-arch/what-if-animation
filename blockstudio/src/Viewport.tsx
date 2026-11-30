@@ -1,10 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { GestureResponderEvent, LayoutChangeEvent, PanResponder, StyleSheet, View } from 'react-native';
+import { GestureResponderEvent, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Canvas, useFrame, useThree } from '@react-three/fiber/native';
 import * as THREE from 'three';
 import { cam } from './camera';
 import { partsIn } from './edits';
-import { AXES, Axis, Ray, angleAround, closestOnAxis, moveDrafts, rayPlane, rotateDrafts, scaleDrafts, snap } from './gizmo';
+import { AXES, Axis, Ray, angleAround, closestOnAxis, moveAlongDrafts, rayPlane, rotateDrafts, scaleDrafts, snap } from './gizmo';
 import { Draft } from './journal';
 import { Instance, Shape, Vec3, World, boundsOf, rotationMatrix, workspaceParts } from './model';
 import { CORNER_WEDGE_FACES, CORNER_WEDGE_VERTS, Input, Sim } from './physics';
@@ -242,7 +242,7 @@ function Parts({ world, hide, showGrid = true }: { world: World; hide?: Set<stri
 }
 
 const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
-const selMat = new THREE.LineBasicMaterial({ color: T.accent });
+const selMat = new THREE.LineBasicMaterial({ color: '#1a9fff' }); // light blue selection box, as on desktop
 
 function SelectionBoxes({ world, selection }: { world: World; selection: string[] }) {
   const boxes = useMemo(() => {
@@ -305,7 +305,7 @@ function handleScale(camera: THREE.Camera, viewHeight: number, at: Vec3): number
   return HANDLE_PT * studsPerPt;
 }
 
-function Handles({ world, selection, tool }: { world: World; selection: string[]; tool: string }) {
+function Handles({ world, selection, tool, space }: { world: World; selection: string[]; tool: string; space: 'world' | 'local' }) {
   const group = useRef<THREE.Group>(null);
   const parts = useMemo(() => partsIn(world, selection), [world, selection]);
   const layout = useMemo(() => {
@@ -339,9 +339,13 @@ function Handles({ world, selection, tool }: { world: World; selection: string[]
     };
     const { center, half } = layout;
     if (tool === 'move') {
+      // World: handles along world axes. Local: along the first selected part's own axes ("L").
+      const lm = space === 'local' ? rotationMatrix(parts[0].props!.orientation) : null;
       for (const axis of [0, 1, 2] as Axis[]) for (const sign of [1, -1] as const) {
-        const dir: Vec3 = [0, 0, 0]; dir[axis] = sign;
-        const pos: Vec3 = [center[0] + dir[0] * (half[axis] + s * 1.6), center[1] + dir[1] * (half[axis] + s * 1.6), center[2] + dir[2] * (half[axis] + s * 1.6)];
+        const dir: Vec3 = lm ? [lm[axis] * sign, lm[3 + axis] * sign, lm[6 + axis] * sign] : [0, 0, 0];
+        if (!lm) dir[axis] = sign;
+        const reach = (lm ? parts[0].props!.size[axis] / 2 : half[axis]) + s * 1.6;
+        const pos: Vec3 = [center[0] + dir[0] * reach, center[1] + dir[1] * reach, center[2] + dir[2] * reach];
         const rot = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...dir));
         add({ kind: 'move', axis, sign, dir, origin: center }, pos, coneGeo, AXIS_COLORS[axis], rot);
       }
@@ -437,11 +441,11 @@ function DynamicParts({ sim, parts }: { sim: React.MutableRefObject<Sim | null>;
   );
 }
 
-function PlaySim({ sim, input, fps }: { sim: React.MutableRefObject<Sim | null>; input: React.MutableRefObject<Input>; fps: React.MutableRefObject<number> }) {
+function PlaySim({ sim, input, fps, paused }: { sim: React.MutableRefObject<Sim | null>; input: React.MutableRefObject<Input>; fps: React.MutableRefObject<number>; paused: boolean }) {
   const frames = useRef({ n: 0, t: 0 });
   useFrame((_s, delta) => {
     const sm = sim.current;
-    if (!sm) return;
+    if (!sm || paused) return;
     // Joystick is camera-relative: up on the stick = away from the camera.
     const [jx, jy] = input.current.move;
     const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw); // forward on the ground
@@ -468,20 +472,28 @@ export function Viewport({ input, fps }: ViewportHandle) {
   const tool = useStudio((s) => s.tool);
   const mode = useStudio((s) => s.mode);
   const showGrid = useStudio((s) => s.showGrid);
+  const space = useStudio((s) => s.space);
+  const playMode = useStudio((s) => s.playMode);
+  const paused = useStudio((s) => s.paused);
+  const dragReadout = useStudio((s) => s.dragReadout);
+  const paint = useStudio((s) => s.paint);
   const size = useRef({ w: 1, h: 1 });
   const sim = useRef<Sim | null>(null);
 
   // Build the simulation when Play starts; the editor world is never touched by physics.
   const playParts = useMemo(() => {
     if (mode !== 'play') return null;
-    const s = new Sim(committed);
+    // Test: SpawnLocation. Test Here: in front of the camera (its focus point). Run: no avatar.
+    const s = new Sim(committed, playMode === 'testHere' ? { spawn: [cam.target[0], cam.target[1] + 4, cam.target[2]] } : playMode === 'run' ? { noCharacter: true } : {});
     sim.current = s;
+    useStudio.getState().log(`${playMode === 'run' ? 'Run' : playMode === 'testHere' ? 'Test Here' : 'Test'} started`);
     const log = useStudio.getState().log;
     log(`Physics: cannon-es, ${s.bodies.size} bodies (${s.dynamicIds.length} unanchored), gravity 196.2`);
     log(`WebAssembly available: ${typeof (globalThis as any).WebAssembly !== 'undefined'}`);
     const dyn = new Set(s.dynamicIds);
     return { dynamic: workspaceParts(committed).filter((p) => dyn.has(p.id)), hide: dyn };
-  }, [mode, committed]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   useEffect(() => {
     if (mode === 'play') { cam.dist = 18; cam.pitch = 0.35; }
@@ -504,29 +516,54 @@ export function Viewport({ input, fps }: ViewportHandle) {
         <Sky />
         <hemisphereLight args={['#ffffff', '#6b6f78', 1.1]} />
         <directionalLight position={[60, 120, 40]} intensity={1.5} />
-        <CameraRig follow={sim} />
+        <CameraRig follow={mode === 'play' && playMode !== 'run' ? sim : nullSim} />
         {mode === 'edit' ? (
           <>
             <Parts world={world} showGrid={showGrid} />
             <SelectionBoxes world={world} selection={selection} />
-            <Handles world={world} selection={selection} tool={tool} />
+            <Handles world={world} selection={selection} tool={tool} space={space} />
           </>
         ) : playParts ? (
           <>
             <Parts world={committed} hide={playParts.hide} />
             <DynamicParts sim={sim} parts={playParts.dynamic} />
-            <Character sim={sim} />
-            <PlaySim sim={sim} input={input} fps={fps} />
+            {playMode !== 'run' && <Character sim={sim} />}
+            <PlaySim sim={sim} input={input} fps={fps} paused={paused} />
           </>
         ) : null}
       </Canvas>
+      {mode === 'edit' && (
+        <View style={ov.wrap} pointerEvents="box-none">
+          {dragReadout ? <Text style={ov.readout}>{dragReadout}</Text> : null}
+          {space === 'local' && tool !== 'select' ? <Text style={ov.local} accessibilityLabel="Local space">L</Text> : null}
+          {paint ? (
+            <View style={ov.paint}>
+              <Text style={ov.paintText}>
+                {paint.kind === 'color' ? 'Tap parts to apply the color' : paint.kind === 'material' ? 'Tap parts to apply the material' : paint.kind === 'anchor' ? 'Tap parts to anchor / unanchor' : 'Tap parts to lock / unlock'}
+              </Text>
+              <Pressable style={ov.done} onPress={() => useStudio.getState().setPaint(null)} accessibilityRole="button"><Text style={ov.doneText}>Done</Text></Pressable>
+            </View>
+          ) : null}
+        </View>
+      )}
     </View>
   );
 }
 
+const ov = StyleSheet.create({
+  wrap: { position: 'absolute', left: 0, right: 0, top: 6, alignItems: 'center' },
+  readout: { color: '#fff', backgroundColor: 'rgba(20,20,20,0.85)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 4, fontSize: 12, fontVariant: ['tabular-nums'] },
+  local: { position: 'absolute', right: 8, top: 0, color: '#fff', backgroundColor: T.accent, width: 22, height: 22, textAlign: 'center', lineHeight: 22, borderRadius: 3, fontWeight: '900', fontSize: 12 },
+  paint: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6, backgroundColor: 'rgba(20,20,20,0.9)', borderRadius: 6, paddingLeft: 12, borderWidth: 1, borderColor: T.accent },
+  paintText: { color: '#fff', fontSize: 12 },
+  done: { height: 34, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: T.accent, borderTopRightRadius: 5, borderBottomRightRadius: 5 },
+  doneText: { color: '#fff', fontWeight: '700', fontSize: 12 },
+});
+
 // ---------- gestures: tap to select, drag handles, orbit, pinch-zoom, two-finger pan ----------
 
 const raycaster = new THREE.Raycaster();
+const nullSim = { current: null } as React.MutableRefObject<Sim | null>;
 
 function rayAt(x: number, y: number, size: { w: number; h: number }): Ray | null {
   if (!bridge.camera) return null;
@@ -586,16 +623,21 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
         if (v === null) return;
         const { info } = drag;
         const w = st.world;
+        const axisName = 'XYZ'[info.axis];
+        const r3 = (n: number) => Math.round(n * 1000) / 1000;
         if (info.kind === 'rotate') {
           const deg = snap(angleAround(info.origin, info.dir, drag.start as Vec3, v as Vec3), st.snap.rotate, st.snap.rotateEnabled);
           drag.drafts = rotateDrafts(w, drag.parts, info.axis, deg, info.origin);
+          st.setDragReadout(`Rotate ${axisName} ${r3(deg)}°`);
         } else {
           const raw = ((v as number) - (drag.start as number));
           const amount = snap(raw, st.snap.move, st.snap.enabled);
-          // `amount` is measured along the handle's direction, which already carries the sign.
+          // `amount` is measured along the handle's own direction (world or local axis, sign included).
           drag.drafts = info.kind === 'move'
-            ? moveDrafts(w, drag.parts, info.axis, amount * info.sign)
+            ? moveAlongDrafts(w, drag.parts, info.dir, amount)
             : scaleDrafts(w, drag.parts, info.axis, info.sign, amount);
+          const signed = info.kind === 'move' ? amount * info.sign : amount;
+          st.setDragReadout(`${info.kind === 'move' ? 'Move' : 'Scale'} ${axisName}${st.space === 'local' || info.kind === 'scale' ? ' (local)' : ''} ${signed >= 0 ? '+' : ''}${r3(signed)} studs`);
         }
         st.beginLive(drag.drafts);
         return;
@@ -635,6 +677,7 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
       if (drag) {
         const label = drag.info.kind === 'move' ? 'Move' : drag.info.kind === 'scale' ? 'Scale' : 'Rotate';
         st.endLive(drag.drafts, label);
+        st.setDragReadout(null);
         drag = null;
         return;
       }
@@ -642,13 +685,21 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
         const ray = rayAt(start.x, start.y, size.current);
         if (!ray) return;
         raycaster.set(new THREE.Vector3(...ray.o), new THREE.Vector3(...ray.d));
-        const hit = raycaster.intersectObjects(bridge.batches, false)[0];
-        const id = hit && hit.instanceId !== undefined ? (hit.object.userData.ids as string[] | undefined)?.[hit.instanceId] : undefined;
-        st.tapInstance(id && id !== 'baseplate' ? id : null);
+        // Locked parts can't be picked in the 3D view: take the first unlocked hit behind them
+        // (except while "Click object to lock" is on, so they can be unlocked by tapping).
+        let id: string | undefined;
+        for (const hit of raycaster.intersectObjects(bridge.batches, false)) {
+          const hid = hit.instanceId !== undefined ? (hit.object.userData.ids as string[] | undefined)?.[hit.instanceId] : undefined;
+          if (!hid) continue;
+          if (st.world.byId[hid]?.props?.locked && st.paint?.kind !== 'lock') continue;
+          id = hid;
+          break;
+        }
+        st.tapInViewport(id && id !== 'baseplate' ? id : null);
       }
     },
     onPanResponderTerminate: () => {
-      if (drag) { useStudio.getState().endLive(null, ''); drag = null; }
+      if (drag) { useStudio.getState().endLive(null, ''); useStudio.getState().setDragReadout(null); drag = null; }
     },
   });
 }

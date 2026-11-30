@@ -108,7 +108,10 @@ export class Sim {
   private acc = 0;
   private jumpLatch = false;
 
-  constructor(w: World) {
+  hasCharacter = true;
+
+  /** `spawn` overrides the SpawnLocation (Test Here); `noCharacter` is Run mode. */
+  constructor(w: World, opts: { spawn?: Vec3; noCharacter?: boolean } = {}) {
     this.world.gravity.set(0, -GRAVITY, 0);
     this.world.allowSleep = true;
     this.world.broadphase = new C.SAPBroadphase(this.world);
@@ -160,7 +163,9 @@ export class Sim {
     const r = CHAR_RADIUS;
     for (const y of [-(CHAR_HALF_HEIGHT - r), 0, CHAR_HALF_HEIGHT - r]) this.char.addShape(new C.Sphere(r), new C.Vec3(0, y, 0));
     this.char.updateMassProperties();
-    this.world.addBody(this.char);
+    if (opts.spawn) this.spawn = [...opts.spawn];
+    this.hasCharacter = !opts.noCharacter;
+    if (this.hasCharacter) this.world.addBody(this.char);
     this.respawn();
   }
 

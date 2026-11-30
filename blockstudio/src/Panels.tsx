@@ -15,7 +15,7 @@ export function DockPanel({ title, onClose, children: kids }: { title: string; o
   return (
     <View style={p.dock}>
       <View style={p.dockHead}>
-        <Text style={p.dockTitle}>{title}</Text>
+        <Text style={p.dockTitle} numberOfLines={1}>{title}</Text>
         <Pressable style={p.close} onPress={onClose} accessibilityLabel={`Close ${title}`} hitSlop={6}><Icon name="close" size={14} color={T.dim} /></Pressable>
       </View>
       <View style={{ flex: 1 }}>{kids}</View>

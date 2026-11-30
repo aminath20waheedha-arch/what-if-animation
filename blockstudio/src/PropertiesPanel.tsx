@@ -134,6 +134,16 @@ function Section({ title, children, show }: { title: string; children: React.Rea
 
 // ---------- panel ----------
 
+/** Window title, as on desktop: `Properties - Part "Name"` (or `Properties - 3 items`). */
+export function usePropertiesTitle(): string {
+  return useStudio((s) => {
+    const insts = s.selection.map((id) => s.world.byId[id]).filter(Boolean);
+    if (!insts.length) return 'Properties';
+    if (insts.length > 1) return `Properties - ${insts.length} items`;
+    return `Properties - ${insts[0].className} "${insts[0].name}"`;
+  });
+}
+
 export function Properties() {
   const world = useStudio((s) => s.world);
   const selection = useStudio((s) => s.selection);
@@ -161,12 +171,10 @@ export function Properties() {
   const vec = (key: 'size' | 'position' | 'orientation') =>
     [0, 1, 2].map((i) => common(parts, (pp) => pp[key][i])) as [Mixed<number>, Mixed<number>, Mixed<number>];
 
-  const header = !first ? 'Properties' : insts.length > 1 ? `Properties - ${insts.length} items` : `Properties - ${first.className} "${first.name}"`;
   const color = common(parts, (pp) => pp.color);
 
   return (
     <View style={{ flex: 1 }}>
-      <Text style={p.header} numberOfLines={1}>{header}</Text>
       <View style={p.filterBar}>
         <Icon name="search" size={13} color={T.faint} />
         <TextInput style={p.filterInput} value={filter} onChangeText={setFilter} placeholder="Filter Properties (Ctrl+Shift+P)" placeholderTextColor={T.faint} autoCapitalize="none" autoCorrect={false} />
@@ -227,9 +235,8 @@ export function Properties() {
 }
 
 const p = StyleSheet.create({
-  header: { color: T.dim, fontSize: 12, paddingHorizontal: 8, paddingTop: 6, paddingBottom: 2 },
   filterBar: { flexDirection: 'row', alignItems: 'center', height: 30, marginHorizontal: 6, marginVertical: 4, paddingHorizontal: 8, borderRadius: 4, backgroundColor: T.panelAlt, borderWidth: 1, borderColor: T.divider, gap: 6 },
-  filterInput: { flex: 1, color: T.text, fontSize: 12, paddingVertical: 0, height: 28 },
+  filterInput: { flex: 1, minWidth: 0, color: T.text, fontSize: 12, paddingVertical: 0, height: 28 },
   empty: { color: T.dim, padding: 12, fontSize: 12 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', height: 26, paddingHorizontal: 4, backgroundColor: T.panelHeader, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: T.divider, gap: 4 },
   sectionTitle: { color: T.text, fontSize: 12, fontWeight: '700' },
