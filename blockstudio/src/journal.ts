@@ -8,7 +8,7 @@
  * Save/load persist {base, ops, cursor}. `compact` folds old ops into `base` to bound the size.
  */
 import {
-  Instance, MATERIALS, PALETTE, SHAPES, Shape, SERVICES, Vec3, World, defaultProps, emptyWorld, insert,
+  ALL_CLASSES, FIXED_FOLDERS, Instance, MATERIALS, PALETTE, SHAPES, Shape, SERVICES, isScript, Vec3, World, defaultProps, emptyWorld, insert,
   isPartClass, remove, replace, starterWorld,
 } from './model';
 
@@ -154,14 +154,15 @@ const v3 = (v: unknown, d: Vec3): Vec3 => (Array.isArray(v) && v.length === 3 &&
 /** Sanitise an instance read from disk or the network. Returns null if it is unusable. */
 export function sanitizeInstance(raw: any): Instance | null {
   if (!raw || typeof raw.id !== 'string' || typeof raw.className !== 'string') return null;
-  const classes = [...SERVICES, 'Part', 'SpawnLocation', 'Model', 'Folder'];
-  if (!classes.includes(raw.className)) return null;
+  if (!ALL_CLASSES.includes(raw.className)) return null;
   const inst: Instance = {
     id: raw.id,
     name: typeof raw.name === 'string' ? raw.name.slice(0, 100) : raw.className,
     className: raw.className,
     parent: typeof raw.parent === 'string' ? raw.parent : null,
   };
+  if (isScript(inst.className)) inst.source = typeof raw.source === 'string' ? raw.source.slice(0, 500_000) : '';
+  if (raw.disabled === true) inst.disabled = true;
   if (isPartClass(inst.className)) {
     const p = raw.props ?? {};
     const d = defaultProps();
@@ -185,7 +186,7 @@ function sanitizeWorld(raw: any): World | null {
   if (!raw || typeof raw.byId !== 'object' || !Array.isArray(raw.order)) return null;
   let w = emptyWorld();
   for (const id of raw.order) {
-    if (SERVICES.includes(id)) continue;
+    if (SERVICES.includes(id) || (FIXED_FOLDERS as readonly string[]).includes(id)) continue;
     const inst = sanitizeInstance(raw.byId[id]);
     if (!inst || w.byId[inst.id] || !inst.parent || !w.byId[inst.parent]) continue; // parents come first in order
     w = insert(w, inst);

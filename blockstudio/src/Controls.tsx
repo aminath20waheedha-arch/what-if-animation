@@ -5,6 +5,7 @@ import { Icon } from './icons';
 import { Input } from './physics';
 import { useStudio } from './store';
 import { T } from './theme';
+import { active } from './runtime/active';
 
 /**
  * Play-mode top bar (fps, Pause, Stop). The thumbstick, jump button and camera are drawn and
@@ -17,9 +18,19 @@ export function PlayControls({ input, fps }: { input: React.MutableRefObject<Inp
   const setPaused = useStudio((s) => s.setPaused);
   const insets = useSafeAreaInsets();
   const [fpsText, setFps] = useState(0);
+  const [stats, setStats] = useState<{ name: string; value: string }[]>([]);
+  const [showOut, setShowOut] = useState(false);
+  const output = useStudio((s) => s.output);
+  const [since] = useState(() => Date.now() - 50);
+  const lines = output.filter((l) => l.time >= since).slice(-8);
+  const errors = output.filter((l) => l.time >= since && l.level === 'error').length;
   useEffect(() => {
     const id = setInterval(() => setFps(fps.current), 1000);
-    return () => clearInterval(id);
+    const st = setInterval(() => {
+      const next = active.rt?.leaderstats() ?? [];
+      setStats((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    }, 300);
+    return () => { clearInterval(id); clearInterval(st); };
   }, [fps]);
 
 
@@ -27,6 +38,9 @@ export function PlayControls({ input, fps }: { input: React.MutableRefObject<Inp
     <>
       <View style={[c.top, { top: insets.top + 8, right: insets.right + 8 }]}>
         <Text style={c.fps}>{paused ? 'Paused' : `${fpsText} fps`}</Text>
+        <Pressable style={[c.pause, errors > 0 && { backgroundColor: 'rgba(200,40,40,0.75)' }]} onPress={() => setShowOut(!showOut)} accessibilityRole="button" accessibilityLabel="Output">
+          <Icon name="output" size={18} color="#fff" />
+        </Pressable>
         <Pressable style={c.pause} onPress={() => setPaused(!paused)} accessibilityRole="button" accessibilityLabel={paused ? 'Resume' : 'Pause'}>
           <Icon name={paused ? 'play' : 'pause'} size={18} color="#fff" />
         </Pressable>
@@ -35,6 +49,24 @@ export function PlayControls({ input, fps }: { input: React.MutableRefObject<Inp
           <Text style={c.stopText}>Stop</Text>
         </Pressable>
       </View>
+      {stats.length > 0 && (
+        <View style={[c.board, { top: insets.top + 60, right: insets.right + 8 }]} pointerEvents="none">
+          <View style={c.boardRow}><Text style={[c.boardCell, c.boardHead]}>Player1</Text></View>
+          {stats.map((st) => (
+            <View key={st.name} style={c.boardRow}>
+              <Text style={c.boardName}>{st.name}</Text>
+              <Text style={c.boardCell}>{st.value}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+      {showOut && (
+        <View style={[c.out, { top: insets.top + 8, left: insets.left + 8 }]} pointerEvents="none">
+          {lines.length === 0 ? <Text style={c.outLine}>No output yet. print() from your scripts shows here.</Text> : lines.map((l) => (
+            <Text key={l.id} style={[c.outLine, l.level === 'error' && { color: '#ff7070' }, l.level === 'warn' && { color: '#ffc061' }]} numberOfLines={3}>{l.text}</Text>
+          ))}
+        </View>
+      )}
     </>
   );
 }
@@ -50,4 +82,11 @@ const c = StyleSheet.create({
   joyKnob: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(255,255,255,0.85)' },
   jump: { position: 'absolute', width: 96, height: 96, borderRadius: 48, backgroundColor: 'rgba(255,255,255,0.3)', borderWidth: 2, borderColor: 'rgba(255,255,255,0.6)', alignItems: 'center', justifyContent: 'center' },
   jumpText: { color: '#fff', fontWeight: '900', fontSize: 16 },
+  board: { position: 'absolute', minWidth: 150, backgroundColor: 'rgba(20,20,20,0.6)', borderRadius: 6, paddingVertical: 4 },
+  boardRow: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 10, paddingVertical: 2, gap: 12 },
+  boardHead: { fontWeight: '800' },
+  boardName: { color: '#cfd3da', fontSize: 12 },
+  boardCell: { color: '#fff', fontSize: 12, fontVariant: ['tabular-nums'] },
+  out: { position: 'absolute', maxWidth: '55%', backgroundColor: 'rgba(15,15,15,0.78)', borderRadius: 6, padding: 8, gap: 2 },
+  outLine: { color: '#e6e6e6', fontSize: 11, fontFamily: 'monospace' },
 });

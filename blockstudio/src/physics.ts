@@ -96,17 +96,32 @@ export function shapeFor(inst: Instance): { shape: C.Shape; offset?: C.Quaternio
 
 export interface Input { move: [number, number]; jump: boolean; jumpHeld?: boolean } // move: camera-relative x (right), z (forward)
 
+/** What the physics needs to know about a part. */
+export interface PartSpec { shape: Instance['props'] extends infer P ? P extends { shape: infer S } ? S : never : never; size: Vec3; position: Vec3; orientation: Vec3; anchored: boolean; canCollide: boolean }
+
+export const CHAR_ID = '@char';
+
 export class Sim {
   world = new C.World();
   bodies = new Map<string, C.Body>();
+  private idOf = new Map<C.Body, string>();
   dynamicIds: string[] = [];
   char: C.Body;
   grounded = false;
   spawn: Vec3 = [0, 5, 0];
   facing = 0; // character yaw, radians
   speed = 0; // horizontal speed, for animation
+  walkSpeed = WALK_SPEED;
+  jumpVelocity = JUMP_VELOCITY;
+  /** Humanoid dead: no control, the body just falls. */
+  dead = false;
+  /** Contacts that began / ended during the last update, as [idA, idB] (CHAR_ID for the avatar). */
+  began: [string, string][] = [];
+  ended: [string, string][] = [];
   private acc = 0;
   private jumpLatch = false;
+  private worldMat = new C.Material('world');
+  private charMat = new C.Material('char');
 
   hasCharacter = true;
 
@@ -116,44 +131,21 @@ export class Sim {
     this.world.allowSleep = true;
     this.world.broadphase = new C.SAPBroadphase(this.world);
     (this.world.solver as C.GSSolver).iterations = 10;
-    const worldMat = new C.Material('world');
-    const charMat = new C.Material('char');
     this.world.defaultContactMaterial.friction = 0.4;
     this.world.defaultContactMaterial.restitution = 0.1;
-    this.world.addContactMaterial(new C.ContactMaterial(worldMat, charMat, { friction: 0, restitution: 0 }));
+    this.world.addContactMaterial(new C.ContactMaterial(this.worldMat, this.charMat, { friction: 0, restitution: 0 }));
 
     for (const inst of workspaceParts(w)) {
       const p = inst.props!;
       if (inst.className === 'SpawnLocation' && this.spawn[1] === 5 && this.spawn[0] === 0 && this.spawn[2] === 0) {
         this.spawn = [p.position[0], p.position[1] + p.size[1] / 2 + CHAR_HALF_HEIGHT + 0.5, p.position[2]];
       }
-      if (!p.canCollide && p.anchored) continue; // anchored ghosts never move and never collide
-      const { shape, offset } = shapeFor(inst);
-      const mass = p.anchored ? 0 : Math.max(0.1, p.size[0] * p.size[1] * p.size[2] * DENSITY);
-      const body = new C.Body({
-        mass,
-        material: worldMat,
-        type: p.anchored ? C.Body.STATIC : C.Body.DYNAMIC,
-        collisionFilterGroup: GROUP_WORLD,
-        collisionFilterMask: p.canCollide ? GROUP_WORLD | GROUP_CHAR : 0,
-        allowSleep: true,
-        sleepSpeedLimit: 0.5,
-        sleepTimeLimit: 0.5,
-        linearDamping: 0.01,
-        angularDamping: 0.05,
-      });
-      body.addShape(shape, undefined, offset);
-      body.position.set(p.position[0], p.position[1], p.position[2]);
-      const q = matToQuat(rotationMatrix(p.orientation));
-      body.quaternion.set(q[0], q[1], q[2], q[3]);
-      this.world.addBody(body);
-      this.bodies.set(inst.id, body);
-      if (!p.anchored) this.dynamicIds.push(inst.id);
+      this.addPart(inst.id, p);
     }
 
     this.char = new C.Body({
       mass: CHAR_MASS,
-      material: charMat,
+      material: this.charMat,
       fixedRotation: true,
       linearDamping: 0,
       allowSleep: false,
@@ -163,14 +155,119 @@ export class Sim {
     const r = CHAR_RADIUS;
     for (const y of [-(CHAR_HALF_HEIGHT - r), 0, CHAR_HALF_HEIGHT - r]) this.char.addShape(new C.Sphere(r), new C.Vec3(0, y, 0));
     this.char.updateMassProperties();
+    this.idOf.set(this.char, CHAR_ID);
     if (opts.spawn) this.spawn = [...opts.spawn];
     this.hasCharacter = !opts.noCharacter;
     if (this.hasCharacter) this.world.addBody(this.char);
+    this.world.addEventListener('beginContact', (e: { bodyA: C.Body; bodyB: C.Body }) => {
+      const a = this.idOf.get(e.bodyA), b = this.idOf.get(e.bodyB);
+      if (a && b) this.began.push([a, b]);
+    });
+    this.world.addEventListener('endContact', (e: { bodyA: C.Body; bodyB: C.Body }) => {
+      const a = this.idOf.get(e.bodyA), b = this.idOf.get(e.bodyB);
+      if (a && b) this.ended.push([a, b]);
+    });
     this.respawn();
   }
 
+  /** Add (or replace) the body for a part. CanCollide=false parts still report touches. */
+  addPart(id: string, p: PartSpec) {
+    if (this.bodies.has(id)) this.removePart(id);
+    const { shape, offset } = shapeFor({ id, name: '', className: 'Part', parent: null, props: { ...(p as any) } });
+    const mass = p.anchored ? 0 : Math.max(0.1, p.size[0] * p.size[1] * p.size[2] * DENSITY);
+    const body = new C.Body({
+      mass,
+      material: this.worldMat,
+      type: p.anchored ? C.Body.STATIC : C.Body.DYNAMIC,
+      collisionFilterGroup: GROUP_WORLD,
+      collisionFilterMask: GROUP_WORLD | GROUP_CHAR,
+      allowSleep: true,
+      sleepSpeedLimit: 0.5,
+      sleepTimeLimit: 0.5,
+      linearDamping: 0.01,
+      angularDamping: 0.05,
+    });
+    body.collisionResponse = p.canCollide;
+    body.addShape(shape, undefined, offset);
+    body.position.set(p.position[0], p.position[1], p.position[2]);
+    const q = matToQuat(rotationMatrix(p.orientation));
+    body.quaternion.set(q[0], q[1], q[2], q[3]);
+    this.world.addBody(body);
+    this.bodies.set(id, body);
+    this.idOf.set(body, id);
+    if (!p.anchored) this.dynamicIds.push(id);
+    return body;
+  }
+
+  removePart(id: string) {
+    const b = this.bodies.get(id);
+    if (!b) return;
+    this.world.removeBody(b);
+    this.bodies.delete(id);
+    this.idOf.delete(b);
+    this.dynamicIds = this.dynamicIds.filter((d) => d !== id);
+  }
+
+  /** Teleport a part (scripts setting Position/CFrame). */
+  setPose(id: string, position: Vec3, orientation: Vec3) {
+    const b = this.bodies.get(id);
+    if (!b) return;
+    b.position.set(position[0], position[1], position[2]);
+    const q = matToQuat(rotationMatrix(orientation));
+    b.quaternion.set(q[0], q[1], q[2], q[3]);
+    b.wakeUp();
+    for (const other of this.world.bodies) if (other.sleepState === C.Body.SLEEPING) other.wakeUp();
+  }
+
+  setVelocity(id: string, v: Vec3) {
+    const b = id === CHAR_ID ? this.char : this.bodies.get(id);
+    if (!b) return;
+    b.velocity.set(v[0], v[1], v[2]);
+    b.wakeUp();
+  }
+
+  applyImpulse(id: string, v: Vec3) {
+    const b = this.bodies.get(id);
+    if (!b || b.type === C.Body.STATIC) return;
+    b.applyImpulse(new C.Vec3(v[0], v[1], v[2]));
+    b.wakeUp();
+  }
+
+  setGravity(g: number) { this.world.gravity.set(0, -g, 0); this.jumpVelocity = Math.min(this.jumpVelocity, 1e4); }
+
+  pose(id: string): { position: Vec3; quat: [number, number, number, number] } | null {
+    const b = this.bodies.get(id);
+    if (!b) return null;
+    return { position: [b.position.x, b.position.y, b.position.z], quat: [b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w] };
+  }
+
+  isDynamic(id: string) { const b = this.bodies.get(id); return !!b && b.type !== C.Body.STATIC; }
+
+  /** First hit along a ray, skipping ids `skip` rejects. */
+  raycast(origin: Vec3, dir: Vec3, skip?: (id: string) => boolean): { id: string; point: Vec3; normal: Vec3; distance: number } | null {
+    const len = Math.hypot(dir[0], dir[1], dir[2]);
+    if (!len) return null;
+    const from = new C.Vec3(...origin), to = new C.Vec3(origin[0] + dir[0], origin[1] + dir[1], origin[2] + dir[2]);
+    const hits: C.RaycastResult[] = [];
+    this.world.raycastAll(from, to, { skipBackfaces: true, checkCollisionResponse: false }, (r) => { hits.push(Object.assign(new C.RaycastResult(), { ...r, hitPointWorld: r.hitPointWorld.clone(), hitNormalWorld: r.hitNormalWorld.clone() })); });
+    let best: { id: string; point: Vec3; normal: Vec3; distance: number } | null = null;
+    for (const h of hits) {
+      const id = h.body ? this.idOf.get(h.body) : undefined;
+      if (!id || (skip && skip(id))) continue;
+      const d = h.hitPointWorld.distanceTo(from);
+      if (!best || d < best.distance) best = { id, point: [h.hitPointWorld.x, h.hitPointWorld.y, h.hitPointWorld.z], normal: [h.hitNormalWorld.x, h.hitNormalWorld.y, h.hitNormalWorld.z], distance: d };
+    }
+    return best;
+  }
+
   respawn() {
+    this.dead = false;
     this.char.position.set(this.spawn[0], this.spawn[1], this.spawn[2]);
+    this.char.velocity.set(0, 0, 0);
+  }
+
+  teleportChar(p: Vec3) {
+    this.char.position.set(p[0], p[1], p[2]);
     this.char.velocity.set(0, 0, 0);
   }
 
@@ -197,31 +294,41 @@ export class Sim {
 
   private fixedStep(input: Input) {
     this.grounded = this.checkGround();
-    const [mx, mz] = input.move;
+    const [mx, mz] = this.dead ? [0, 0] : input.move;
     const len = Math.min(1, Math.hypot(mx, mz));
-    const vx = len > 0.05 ? (mx / (Math.hypot(mx, mz) || 1)) * len * WALK_SPEED : 0;
-    const vz = len > 0.05 ? (mz / (Math.hypot(mx, mz) || 1)) * len * WALK_SPEED : 0;
+    const vx = len > 0.05 ? (mx / (Math.hypot(mx, mz) || 1)) * len * this.walkSpeed : 0;
+    const vz = len > 0.05 ? (mz / (Math.hypot(mx, mz) || 1)) * len * this.walkSpeed : 0;
     this.char.velocity.x = vx;
     this.char.velocity.z = vz;
     if (len > 0.05) this.facing = Math.atan2(vx, vz);
     this.speed = Math.hypot(vx, vz);
-    if (this.jumpLatch && this.grounded && this.char.velocity.y <= 1) {
-      this.char.velocity.y = JUMP_VELOCITY;
+    if (!this.dead && this.jumpLatch && this.grounded && this.char.velocity.y <= 1) {
+      this.char.velocity.y = this.jumpVelocity;
       this.grounded = false;
     }
     this.jumpLatch = false;
     this.world.step(STEP);
-    if (this.char.position.y < FALLEN_PARTS_Y) this.respawn();
+    if (this.char.position.y < FALLEN_PARTS_Y && !this.dead) {
+      if (this.autoRespawn) this.respawn(); else this.fellOut = true;
+    }
     for (const id of this.dynamicIds) {
       const b = this.bodies.get(id)!;
       if (b.position.y < FALLEN_PARTS_Y && b.type !== C.Body.STATIC) {
-        // Roblox destroys fallen parts; we park them out of the simulation instead.
+        // Roblox destroys fallen parts; the runtime removes them (see fallen).
         b.type = C.Body.STATIC;
         b.velocity.set(0, 0, 0);
         b.sleep();
+        this.fallen.push(id);
       }
     }
   }
+
+  /** Without a script runtime the avatar just respawns; the runtime sets this false and kills the Humanoid. */
+  autoRespawn = true;
+  /** The avatar fell below FallenPartsDestroyHeight (the humanoid dies). */
+  fellOut = false;
+  /** Dynamic parts that fell below FallenPartsDestroyHeight since the last check. */
+  fallen: string[] = [];
 
   charPosition(): Vec3 { return [this.char.position.x, this.char.position.y, this.char.position.z]; }
 

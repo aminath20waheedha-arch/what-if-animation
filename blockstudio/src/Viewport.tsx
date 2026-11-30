@@ -15,6 +15,8 @@ import { Batch, MatClass, buildBatches, sameItems } from './render';
 import { useShownWorld, useStudio } from './store';
 import { T } from './theme';
 import { crumb } from './breadcrumbs';
+import { Runtime } from './runtime/runtime';
+import { active } from './runtime/active';
 
 // ---------- shared three.js resources ----------
 
@@ -410,6 +412,8 @@ function Character({ sim }: { sim: React.MutableRefObject<Sim | null> }) {
     const p = sm.charPosition();
     root.current.position.set(p[0], p[1], p[2]);
     root.current.rotation.y = sm.facing;
+    // Humanoid died: topple over until the respawn.
+    root.current.rotation.x += ((sm.dead ? -Math.PI / 2 : 0) - root.current.rotation.x) * 0.15;
     phase.current += dt * (sm.speed / 16) * 9;
     const swing = sm.grounded ? Math.sin(phase.current) * Math.min(1, sm.speed / 8) * 0.8 : 0.3;
     if (lArm.current) lArm.current.rotation.x = swing;
@@ -461,6 +465,21 @@ function DynamicParts({ sim, parts }: { sim: React.MutableRefObject<Sim | null>;
   );
 }
 
+/** Draws the live game world: re-snapshots only when a script changed something visible. */
+function RuntimeParts({ rt, sim }: { rt: Runtime; sim: React.MutableRefObject<Sim | null> }) {
+  const [snap, setSnap] = React.useState(() => ({ v: rt.visualVersion, ...rt.snapshot() }));
+  useFrame(() => {
+    if (rt.visualVersion !== snap.v) setSnap({ v: rt.visualVersion, ...rt.snapshot() });
+  });
+  const hide = useMemo(() => new Set(snap.dynamic.map((d) => d.id)), [snap]);
+  return (
+    <>
+      <Parts world={snap.world} hide={hide} />
+      <DynamicParts sim={sim} parts={snap.dynamic} />
+    </>
+  );
+}
+
 function PlaySim({ sim, input, fps, paused }: { sim: React.MutableRefObject<Sim | null>; input: React.MutableRefObject<Input>; fps: React.MutableRefObject<number>; paused: boolean }) {
   const frames = useRef({ n: 0, t: 0 });
   useFrame((_s, delta) => {
@@ -472,8 +491,11 @@ function PlaySim({ sim, input, fps, paused }: { sim: React.MutableRefObject<Sim 
     const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); // right
     const mx = rx * jx + fx * -jy;
     const mz = rz * jx + fz * -jy;
-    sm.update(Math.min(delta, 0.1), { move: [mx, mz], jump: input.current.jump || !!input.current.jumpHeld });
+    const dt = Math.min(delta, 0.1);
+    const rt = active.rt;
+    sm.update(dt, { move: [mx, mz], jump: input.current.jump || !!input.current.jumpHeld || !!rt?.consumeJump() });
     input.current.jump = false;
+    try { rt?.step(dt); } catch (e) { useStudio.getState().log(`Runtime error: ${String((e as Error)?.message ?? e)}`, 'error'); }
     const f = frames.current;
     f.n++; f.t += delta;
     if (f.t >= 1) { fps.current = Math.round(f.n / f.t); f.n = 0; f.t = 0; }
@@ -528,19 +550,40 @@ function Viewport3D({ input, fps }: ViewportHandle) {
   const sim = useRef<Sim | null>(null);
 
   // Build the simulation when Play starts; the editor world is never touched by physics.
-  const playParts = useMemo(() => {
+  // Play: build the physics world and the script runtime from the committed (saved) world.
+  const play = useMemo(() => {
     if (mode !== 'play') return null;
     // Test: SpawnLocation. Test Here: in front of the camera (its focus point). Run: no avatar.
     const s = new Sim(committed, playMode === 'testHere' ? { spawn: [cam.target[0], cam.target[1] + 4, cam.target[2]] } : playMode === 'run' ? { noCharacter: true } : {});
     sim.current = s;
-    useStudio.getState().log(`${playMode === 'run' ? 'Run' : playMode === 'testHere' ? 'Test Here' : 'Test'} started`);
     const log = useStudio.getState().log;
+    log(`${playMode === 'run' ? 'Run' : playMode === 'testHere' ? 'Test Here' : 'Test'} started`);
     log(`Physics: cannon-es, ${s.bodies.size} bodies (${s.dynamicIds.length} unanchored), gravity 196.2`);
-    log(`WebAssembly available: ${typeof (globalThis as any).WebAssembly !== 'undefined'}`);
-    const dyn = new Set(s.dynamicIds);
-    return { dynamic: workspaceParts(committed).filter((p) => dyn.has(p.id)), hide: dyn };
+    let rt: Runtime | null = null;
+    try {
+      rt = new Runtime(committed, s, {
+        playMode,
+        log: (t, l) => useStudio.getState().log(t, l),
+        onKick: () => setTimeout(() => useStudio.getState().setMode('edit'), 0),
+        placeName: 'Place1',
+      });
+      active.rt = rt;
+      rt.start();
+    } catch (e) {
+      log(`Scripts could not start: ${String((e as Error)?.message ?? e)}`, 'error');
+    }
+    return { rt };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
+  useEffect(() => () => { play?.rt?.stop(); if (active.rt === play?.rt) active.rt = null; }, [play]);
+  // Taps during Play go to ClickDetectors.
+  useEffect(() => {
+    bridge.onPlayTap = (x, y, sz) => {
+      const ray = rayAt(x, y, sz);
+      if (ray && active.rt) active.rt.click(ray.o, ray.d);
+    };
+    return () => { bridge.onPlayTap = null; };
+  }, []);
 
   useEffect(() => {
     if (mode === 'play') { cam.dist = 18; cam.pitch = 0.35; }
@@ -595,10 +638,9 @@ function Viewport3D({ input, fps }: ViewportHandle) {
             <SelectionBoxes world={world} selection={selection} />
             <Handles world={world} selection={selection} tool={tool} space={space} />
           </>
-        ) : playParts ? (
+        ) : play ? (
           <>
-            <Parts world={committed} hide={playParts.hide} />
-            <DynamicParts sim={sim} parts={playParts.dynamic} />
+            {play.rt ? <RuntimeParts rt={play.rt} sim={sim} /> : <Parts world={committed} />}
             {playMode !== 'run' && <Character sim={sim} />}
             <PlaySim sim={sim} input={input} fps={fps} paused={paused} />
           </>

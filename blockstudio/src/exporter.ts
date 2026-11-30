@@ -57,6 +57,8 @@ export interface Chunk { i: ExportedInstance[] }
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const v3 = (v: [number, number, number]): [number, number, number] => [r3(v[0]), r3(v[1]), r3(v[2])];
 
+const EXPORTED_CLASSES = new Set(['Part', 'SpawnLocation', 'Model', 'Folder']);
+
 /** Export every non-service instance, parents before children. */
 export function exportWorld(w: World, name = 'Untitled', now = new Date()): WorldFile {
   const out: ExportedInstance[] = [];
@@ -71,6 +73,11 @@ export function exportWorld(w: World, name = 'Untitled', now = new Date()): Worl
       const inst = w.byId[k];
       if (emitted.has(k)) continue;
       emitted.add(k);
+      // Fixed folders (StarterPlayerScripts...) exist in every place; scripts and other
+      // objects can't be recreated by the in-game loader (Script.Source is not writable at
+      // runtime), so only geometry and its containers are exported.
+      if (isService(inst.className)) { walk(k); continue; }
+      if (!EXPORTED_CLASSES.has(inst.className)) continue; // skip the whole subtree
       const e: ExportedInstance = { id: inst.id, name: inst.name, class: inst.className, parent: inst.parent! };
       if (inst.props) {
         const p = inst.props;

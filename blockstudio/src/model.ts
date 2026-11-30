@@ -12,7 +12,22 @@ export const SERVICES = [
   'SoundService', 'TextChatService',
 ] as const;
 export type ServiceName = (typeof SERVICES)[number];
-export type ClassName = ServiceName | 'Part' | 'SpawnLocation' | 'Model' | 'Folder';
+/** Fixed folders Studio creates inside StarterPlayer; like services they can't be deleted or renamed. */
+export const FIXED_FOLDERS = ['StarterPlayerScripts', 'StarterCharacterScripts'] as const;
+export const SCRIPT_CLASSES = ['Script', 'LocalScript', 'ModuleScript'] as const;
+export type ScriptClass = (typeof SCRIPT_CLASSES)[number];
+/** Non-part objects that can be inserted from the Explorer (no 3D presence). */
+export const OBJECT_CLASSES = [...SCRIPT_CLASSES, 'RemoteEvent', 'RemoteFunction', 'BindableEvent', 'ClickDetector'] as const;
+export type ObjectClass = (typeof OBJECT_CLASSES)[number];
+export type ClassName = ServiceName | (typeof FIXED_FOLDERS)[number] | ObjectClass | 'Part' | 'SpawnLocation' | 'Model' | 'Folder';
+export const ALL_CLASSES: readonly string[] = [...SERVICES, ...FIXED_FOLDERS, ...OBJECT_CLASSES, 'Part', 'SpawnLocation', 'Model', 'Folder'];
+
+/** Studio's default contents for a new script. */
+export const DEFAULT_SOURCE: Record<ScriptClass, string> = {
+  Script: 'print("Hello world!")\n',
+  LocalScript: 'print("Hello world!")\n',
+  ModuleScript: 'local module = {}\n\nreturn module\n',
+};
 
 export const SHAPES = ['Block', 'Ball', 'Cylinder', 'Wedge', 'CornerWedge'] as const;
 export type Shape = (typeof SHAPES)[number];
@@ -46,6 +61,10 @@ export interface Instance {
   className: ClassName;
   parent: string | null; // null only for services
   props?: PartProps; // present for Part and SpawnLocation
+  /** Script / LocalScript / ModuleScript code. */
+  source?: string;
+  /** Script.Enabled = false (stored inverted so existing saves default to enabled). */
+  disabled?: boolean;
 }
 
 /** The whole world. `order` keeps creation order, which is also the child order. */
@@ -71,7 +90,8 @@ export function newId(prefix = 'i'): string {
 }
 
 export const isPartClass = (c: ClassName) => c === 'Part' || c === 'SpawnLocation';
-export const isService = (c: ClassName) => (SERVICES as readonly string[]).includes(c);
+export const isService = (c: ClassName) => (SERVICES as readonly string[]).includes(c) || (FIXED_FOLDERS as readonly string[]).includes(c);
+export const isScript = (c: ClassName): c is ScriptClass => (SCRIPT_CLASSES as readonly string[]).includes(c);
 export const isContainer = (c: ClassName) => !isPartClass(c);
 
 export function defaultProps(shape: Shape = 'Block'): PartProps {
@@ -94,6 +114,12 @@ export function makePart(shape: Shape = 'Block', parent = 'Workspace', patch: Pa
   return { id: newId('p'), name: name ?? 'Part', className: 'Part', parent, props: { ...defaultProps(shape), ...patch } };
 }
 
+export function makeObject(className: ObjectClass, parent: string, name?: string): Instance {
+  const inst: Instance = { id: newId('o'), name: name ?? className, className, parent };
+  if (isScript(className)) inst.source = DEFAULT_SOURCE[className];
+  return inst;
+}
+
 export function makeContainer(className: 'Model' | 'Folder', parent = 'Workspace', name?: string): Instance {
   return { id: newId(className === 'Model' ? 'm' : 'f'), name: name ?? className, className, parent };
 }
@@ -102,7 +128,8 @@ export function makeContainer(className: 'Model' | 'Folder', parent = 'Workspace
 export function emptyWorld(): World {
   const byId: Record<string, Instance> = {};
   for (const s of SERVICES) byId[s] = { id: s, name: s, className: s, parent: null };
-  return { byId, order: [...SERVICES] };
+  for (const f of FIXED_FOLDERS) byId[f] = { id: f, name: f, className: f, parent: 'StarterPlayer' };
+  return { byId, order: [...SERVICES, ...FIXED_FOLDERS] };
 }
 
 export function starterWorld(): World {
