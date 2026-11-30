@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon } from './icons';
 import { Input } from './physics';
@@ -7,8 +7,8 @@ import { useStudio } from './store';
 import { T } from './theme';
 
 /**
- * Mobile play controls in the usual layout: a dynamic thumbstick bottom-left, a jump button
- * bottom-right, and camera drag anywhere else (handled by the viewport underneath).
+ * Play-mode top bar (fps, Pause, Stop). The thumbstick, jump button and camera are drawn and
+ * handled by the viewport's touch router (Viewport.tsx), so several fingers work at once.
  */
 export function PlayControls({ input, fps }: { input: React.MutableRefObject<Input>; fps: React.MutableRefObject<number> }) {
   const setMode = useStudio((s) => s.setMode);
@@ -16,29 +16,12 @@ export function PlayControls({ input, fps }: { input: React.MutableRefObject<Inp
   const paused = useStudio((s) => s.paused);
   const setPaused = useStudio((s) => s.setPaused);
   const insets = useSafeAreaInsets();
-  const knob = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
-  const R = 56;
   const [fpsText, setFps] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setFps(fps.current), 1000);
     return () => clearInterval(id);
   }, [fps]);
-  const pad = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderMove: (_e, g) => {
-        const len = Math.hypot(g.dx, g.dy) || 1;
-        const k = Math.min(1, len / R);
-        const nx = (g.dx / len) * k, ny = (g.dy / len) * k;
-        input.current.move = [nx, ny];
-        knob.setValue({ x: nx * R, y: ny * R });
-      },
-      onPanResponderRelease: () => { input.current.move = [0, 0]; knob.setValue({ x: 0, y: 0 }); },
-      onPanResponderTerminate: () => { input.current.move = [0, 0]; knob.setValue({ x: 0, y: 0 }); },
-    }),
-  ).current;
+
 
   return (
     <>
@@ -52,21 +35,6 @@ export function PlayControls({ input, fps }: { input: React.MutableRefObject<Inp
           <Text style={c.stopText}>Stop</Text>
         </Pressable>
       </View>
-      {playMode !== 'run' && (<>
-      <View style={[c.joyZone, { left: insets.left + 16, bottom: insets.bottom + 24 }]} {...pad.panHandlers} accessibilityLabel="Movement thumbstick">
-        <View style={c.joyBase}>
-          <Animated.View style={[c.joyKnob, { transform: knob.getTranslateTransform() }]} pointerEvents="none" />
-        </View>
-      </View>
-      <Pressable
-        style={({ pressed }) => [c.jump, { right: insets.right + 28, bottom: insets.bottom + 40 }, pressed && { opacity: 0.7 }]}
-        onPressIn={() => { input.current.jump = true; }}
-        accessibilityRole="button"
-        accessibilityLabel="Jump"
-      >
-        <Text style={c.jumpText}>JUMP</Text>
-      </Pressable>
-      </>)}
     </>
   );
 }

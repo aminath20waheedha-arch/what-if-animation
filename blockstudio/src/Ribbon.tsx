@@ -140,9 +140,13 @@ export function Ribbon({ onExport, onPublish }: { onExport: () => void; onPublis
     { label: 'Click object to anchor', icon: 'paint', checked: s.paint?.kind === 'anchor', run: () => s.setPaint(s.paint?.kind === 'anchor' ? null : { kind: 'anchor' }) },
   ];
 
-  const windowMenu = (): MenuEntry[] => (['explorer', 'properties', 'toolbox', 'output'] as const).map((k) => ({
-    label: k[0].toUpperCase() + k.slice(1), checked: s.panels[k], run: () => s.togglePanel(k),
-  }));
+  const windowMenu = (): MenuEntry[] => [
+    ...(['explorer', 'properties', 'toolbox', 'output'] as const).map((k) => ({
+      label: k[0].toUpperCase() + k.slice(1), checked: s.panels[k], run: () => s.togglePanel(k),
+    })),
+    { sep: true },
+    { label: 'Camera joystick', icon: 'camera', checked: s.flyControls, run: () => s.setFlyControls(!s.flyControls) },
+  ];
   const toolbarOptions = (): MenuEntry[] => [
     { label: 'Collapse toolbar', checked: s.toolbar.collapsed, run: () => { s.setToolbar({ collapsed: !s.toolbar.collapsed }); setPeek(false); } },
     { label: 'Compact toolbar', checked: s.toolbar.compact, run: () => s.setToolbar({ compact: !s.toolbar.compact }) },

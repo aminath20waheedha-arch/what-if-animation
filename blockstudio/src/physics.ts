@@ -94,7 +94,7 @@ export function shapeFor(inst: Instance): { shape: C.Shape; offset?: C.Quaternio
   }
 }
 
-export interface Input { move: [number, number]; jump: boolean } // move: camera-relative x (right), z (forward)
+export interface Input { move: [number, number]; jump: boolean; jumpHeld?: boolean } // move: camera-relative x (right), z (forward)
 
 export class Sim {
   world = new C.World();

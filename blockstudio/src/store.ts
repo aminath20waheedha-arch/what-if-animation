@@ -59,6 +59,12 @@ interface State {
   safeMode: boolean;
   lastCrash: string[] | null;
   expandOnSelect: boolean;
+  /** A finger is on the 3D view: render continuously instead of on demand. */
+  interacting: boolean;
+  /** Edit-mode camera joystick and up/down buttons. */
+  flyControls: boolean;
+  setInteracting: (v: boolean) => void;
+  setFlyControls: (v: boolean) => void;
   dirty: number; // bumps on every journal change; persistence watches it
 
   apply: (r: E.EditResult, label: string) => boolean;
@@ -189,6 +195,10 @@ export const useStudio = create<State>((set, get) => {
     lastCrash: previousCrash(),
     expandOnSelect: true,
     dirty: 0,
+    interacting: false,
+    flyControls: true,
+    setInteracting: (interacting) => { if (get().interacting !== interacting) set({ interacting }); },
+    setFlyControls: (flyControls) => set({ flyControls }),
 
     apply: (r, label) => {
       const s = get();

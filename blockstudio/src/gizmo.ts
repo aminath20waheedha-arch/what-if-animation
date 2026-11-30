@@ -3,7 +3,7 @@
  * turning a drag into journal drafts. No three.js dependency, so it is unit-testable.
  */
 import { Draft, updateDraft } from './journal';
-import { Instance, Vec3, World, clampSize, rotationMatrix } from './model';
+import { Instance, Vec3, World, clampSize, halfExtentsAABB, rotationMatrix } from './model';
 
 export type Axis = 0 | 1 | 2;
 export interface Ray { o: Vec3; d: Vec3 }
@@ -137,4 +137,32 @@ export function rotateDrafts(w: World, parts: Instance[], axis: Axis, deg: numbe
     const pos = addS(pivot, apply(R, rel));
     return updateDraft(p, { ...p, props: { ...pr, orientation: matrixToOrientation(m), position: pos.map((v) => Math.round(v * 1000) / 1000) as Vec3 } });
   });
+}
+
+/**
+ * Move amount snapped to the WORLD grid (cells of `inc` studs): along a world axis the moved
+ * selection's lower face lands on a grid line, so parts line up with the grid on the baseplate
+ * and with each other. In local space (tilted axes) steps are counted from the start instead.
+ * `dir` is the handle direction (sign included); `raw` is the drag distance along it.
+ */
+export function gridMoveAmount(parts: Instance[], dir: Vec3, raw: number, inc: number, world: boolean): number {
+  if (!(inc > 0)) return raw;
+  const axis = [0, 1, 2].find((a) => Math.abs(Math.abs(dir[a]) - 1) < 1e-9);
+  if (!world || axis === undefined || !parts.length) return snap(raw, inc);
+  const sign = dir[axis];
+  let lo = Infinity;
+  for (const p of parts) {
+    const h = halfExtentsAABB(p.props!);
+    lo = Math.min(lo, p.props!.position[axis] - h[axis]);
+  }
+  const target = Math.round((lo + raw * sign) / inc) * inc;
+  return Math.round((target - lo) * sign * 1e6) / 1e6;
+}
+
+/** Scale amount so the resulting size is a whole number of grid cells (at least one). */
+export function gridScaleAmount(part: Instance, axis: Axis, raw: number, inc: number): number {
+  if (!(inc > 0) || !part?.props) return raw;
+  const s0 = part.props.size[axis];
+  const target = Math.max(inc, Math.round((s0 + raw) / inc) * inc);
+  return Math.round((target - s0) * 1e6) / 1e6;
 }

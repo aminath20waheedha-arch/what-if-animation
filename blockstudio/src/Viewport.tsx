@@ -1,10 +1,13 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { GestureResponderEvent, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, HostInstance, LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Finger, createRouter } from './touch';
+import { Icon } from './icons';
 import { Canvas, useFrame, useThree } from '@react-three/fiber/native';
 import * as THREE from 'three';
 import { cam } from './camera';
 import { partsIn } from './edits';
-import { AXES, Axis, Ray, angleAround, closestOnAxis, moveAlongDrafts, rayPlane, rotateDrafts, scaleDrafts, snap } from './gizmo';
+import { AXES, Axis, Ray, angleAround, closestOnAxis, gridMoveAmount, gridScaleAmount, moveAlongDrafts, rayPlane, rotateDrafts, scaleDrafts, snap } from './gizmo';
 import { Draft } from './journal';
 import { Instance, Shape, Vec3, World, boundsOf, rotationMatrix, workspaceParts } from './model';
 import { CORNER_WEDGE_FACES, CORNER_WEDGE_VERTS, Input, Sim } from './physics';
@@ -92,14 +95,20 @@ function gridTexture(): THREE.DataTexture {
   return t;
 }
 const GRID_TEX = gridTexture();
-const TILE = 8; // studs per tile
+const TILE = 8; // studs per tile when not snapping (and in Play)
 
-/** One material per big part, so each can have its own texture repeat. */
-function bigMaterial(mat: MatClass, opacity: number, size: Vec3, showGrid: boolean): THREE.MeshStandardMaterial {
+/**
+ * One material per big part, so each can have its own texture repeat. `tile` is the grid cell in
+ * studs: the snap increment while editing, so each square is one snap step. Lines are aligned to
+ * world multiples of `tile` (not to the part's corner).
+ */
+function bigMaterial(mat: MatClass, opacity: number, size: Vec3, showGrid: boolean, tile: number, pos: Vec3): THREE.MeshStandardMaterial {
   const m = materialFor(mat, opacity).clone();
   if (showGrid && mat !== 'neon') {
     const tex = GRID_TEX.clone();
-    tex.repeat.set(size[0] / TILE, size[2] / TILE);
+    tex.repeat.set(size[0] / tile, size[2] / tile);
+    const frac = (v: number) => v - Math.floor(v);
+    tex.offset.set(frac((pos[0] - size[0] / 2) / tile), frac(-(pos[2] + size[2] / 2) / tile));
     tex.needsUpdate = true;
     m.map = tex;
   }
@@ -170,6 +179,8 @@ const bridge = {
   batches: [] as THREE.InstancedMesh[],
   handles: [] as THREE.Object3D[],
   dynamic: [] as THREE.Object3D[],
+  /** Play mode: a short tap on the 3D view (ClickDetectors). */
+  onPlayTap: null as null | ((x: number, y: number, size: { w: number; h: number }) => void),
 };
 
 // ---------- scene pieces ----------
@@ -203,12 +214,13 @@ function CameraRig({ follow }: { follow: React.MutableRefObject<Sim | null> }) {
   return null;
 }
 
-function InstancedBatch({ batch, capacity, showGrid }: { batch: Batch; capacity: number; showGrid: boolean }) {
+function InstancedBatch({ batch, capacity, showGrid, tile }: { batch: Batch; capacity: number; showGrid: boolean; tile: number }) {
   const ref = useRef<THREE.InstancedMesh>(null);
+  const big = batch.big ? batch.items[0].props! : null;
   const material = useMemo(
-    () => (batch.big ? bigMaterial(batch.mat, batch.opacity, batch.items[0].props!.size, showGrid) : materialFor(batch.mat, batch.opacity)),
+    () => (big ? bigMaterial(batch.mat, batch.opacity, big.size, showGrid, tile, big.position) : materialFor(batch.mat, batch.opacity)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [batch.big, batch.mat, batch.opacity, showGrid, batch.big ? batch.items[0].props!.size.join(',') : ''],
+    [batch.big, batch.mat, batch.opacity, showGrid, tile, big ? big.size.join(',') + big.position.join(',') : ''],
   );
   const last = useRef<Instance[]>([]);
   useLayoutEffect(() => {
@@ -237,13 +249,13 @@ function InstancedBatch({ batch, capacity, showGrid }: { batch: Batch; capacity:
 
 const nextPow2 = (n: number) => 2 ** Math.ceil(Math.log2(Math.max(4, n)));
 
-function Parts({ world, hide, showGrid = true }: { world: World; hide?: Set<string>; showGrid?: boolean }) {
+function Parts({ world, hide, showGrid = true, tile = TILE }: { world: World; hide?: Set<string>; showGrid?: boolean; tile?: number }) {
   const batches = useMemo(() => buildBatches(world, hide), [world, hide]);
   return (
     <>
       {batches.map((b) => {
         const cap = nextPow2(b.items.length);
-        return <InstancedBatch key={b.key + ':' + cap + (b.big ? ':' + showGrid : '')} batch={b} capacity={cap} showGrid={showGrid} />;
+        return <InstancedBatch key={b.key + ':' + cap + (b.big ? ':' + showGrid : '')} batch={b} capacity={cap} showGrid={showGrid} tile={tile} />;
       })}
     </>
   );
@@ -460,7 +472,7 @@ function PlaySim({ sim, input, fps, paused }: { sim: React.MutableRefObject<Sim 
     const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); // right
     const mx = rx * jx + fx * -jy;
     const mz = rz * jx + fz * -jy;
-    sm.update(Math.min(delta, 0.1), { move: [mx, mz], jump: input.current.jump });
+    sm.update(Math.min(delta, 0.1), { move: [mx, mz], jump: input.current.jump || !!input.current.jumpHeld });
     input.current.jump = false;
     const f = frames.current;
     f.n++; f.t += delta;
@@ -502,8 +514,17 @@ function Viewport3D({ input, fps }: ViewportHandle) {
   const paint = useStudio((s) => s.paint);
   // While a handle is held, render every frame: on Android, on-demand invalidation from inside
   // a touch stream can be starved until release, so the part only appeared to move afterwards.
-  const dragging = useStudio((s) => s.live !== null);
+  const interacting = useStudio((s) => s.interacting);
+  const snapCfg = useStudio((s) => s.snap);
+  // Grid squares = the move increment (min 0.25 stud so lines stay visible), or 8 studs when off.
+  const gridTile = snapCfg.enabled && snapCfg.move > 0 ? Math.max(0.25, snapCfg.move) : TILE;
   const size = useRef({ w: 1, h: 1 });
+  const [dims, setDims] = React.useState({ w: 1, h: 1 });
+  const safe = useSafeAreaInsets();
+  const insets = useRef<Insets>(safe);
+  insets.current = mode === 'play' ? safe : { top: 0, bottom: 0, left: safe.left, right: 0 };
+  const root = useRef<HostInstance>(null);
+  const origin = useRef({ x: 0, y: 0 }).current;
   const sim = useRef<Sim | null>(null);
 
   // Build the simulation when Play starts; the editor world is never touched by physics.
@@ -530,15 +551,22 @@ function Viewport3D({ input, fps }: ViewportHandle) {
   useEffect(() => { bridge.invalidate(); }, [world, selection, tool, showGrid]);
   useEffect(() => { crumb('viewport-mount'); }, []);
 
-  const gestures = useMemo(() => createGestures(size), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const router = useMemo(() => createViewportRouter(size, insets, input, origin), []);
+  useEffect(() => () => router.clear(), [router, mode]);
 
-  const onLayout = (e: LayoutChangeEvent) => { size.current = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height }; };
+  const measure = () => root.current?.measure((_x, _y, _w, _h, px, py) => { if (Number.isFinite(px)) { origin.x = px; origin.y = py; } });
+  const onLayout = (e: LayoutChangeEvent) => {
+    size.current = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height };
+    setDims(size.current);
+    measure();
+  };
 
   return (
-    <View style={StyleSheet.absoluteFill} onLayout={onLayout} {...gestures.panHandlers}>
+    <View ref={root} style={[StyleSheet.absoluteFill, WEB_NO_TOUCH_SCROLL]} onLayout={onLayout} {...router.handlers} onResponderGrant={measure}>
       <Canvas
         camera={{ fov: 70, near: 0.5, far: 6000 }}
-        frameloop={mode === 'play' || dragging ? 'always' : 'demand'}
+        frameloop={mode === 'play' || interacting ? 'always' : 'demand'}
         gl={{ antialias: false }}
         // r3f's native Canvas lays a touch-capturing view over the GL surface; our own gesture
         // layer (on the parent View) handles all input, so let touches pass through.
@@ -562,7 +590,8 @@ function Viewport3D({ input, fps }: ViewportHandle) {
         <CameraRig follow={mode === 'play' && playMode !== 'run' ? sim : nullSim} />
         {mode === 'edit' ? (
           <>
-            <Parts world={world} showGrid={showGrid} />
+            <FlyCam />
+            <Parts world={world} showGrid={showGrid} tile={gridTile} />
             <SelectionBoxes world={world} selection={selection} />
             <Handles world={world} selection={selection} tool={tool} space={space} />
           </>
@@ -575,6 +604,7 @@ function Viewport3D({ input, fps }: ViewportHandle) {
           </>
         ) : null}
       </Canvas>
+      <Hud w={dims.w} h={dims.h} insets={insets.current} />
       {mode === 'edit' && (
         <View style={ov.wrap} pointerEvents="box-none">
           {dragReadout ? <Text style={ov.readout}>{dragReadout}</Text> : null}
@@ -603,7 +633,11 @@ const ov = StyleSheet.create({
   doneText: { color: '#fff', fontWeight: '700', fontSize: 12 },
 });
 
-// ---------- gestures: tap to select, drag handles, orbit, pinch-zoom, two-finger pan ----------
+// ---------- gestures ----------
+// One router owns every finger (see touch.ts). Roles:
+//   edit: 'fly' (camera joystick), 'up' / 'down' (camera rise/fall), 'view' (tap, handle drag,
+//         look around, pinch zoom, two-finger pan)
+//   play: 'stick' (dynamic thumbstick), 'jump', 'look' (camera orbit, pinch zoom, tap to click)
 
 const raycaster = new THREE.Raycaster();
 const nullSim = { current: null } as React.MutableRefObject<Sim | null>;
@@ -616,31 +650,62 @@ function rayAt(x: number, y: number, size: { w: number; h: number }): Ray | null
   return { o: [o.x, o.y, o.z], d: [d.x, d.y, d.z] };
 }
 
+/** Screen layout of the on-screen controls, shared by the router (hit tests) and the HUD (drawing). */
+interface Insets { top: number; left: number; right: number; bottom: number }
+function hudLayout(w: number, h: number, ins: Insets) {
+  return {
+    stickHome: { x: ins.left + 16 + STICK_R, y: h - ins.bottom - 24 - STICK_R },
+    jump: { x: w - ins.right - 28 - 46, y: h - ins.bottom - 36 - 46, r: 46 },
+    fly: { x: ins.left + 14 + FLY_R, y: h - 14 - FLY_R, r: FLY_R },
+    up: { x: ins.left + 14 + FLY_R * 2 + 12, y: h - 14 - 96, w: 44, h: 44 },
+    down: { x: ins.left + 14 + FLY_R * 2 + 12, y: h - 14 - 44, w: 44, h: 44 },
+  };
+}
+// Web preview: stop the browser from treating finger drags as page pinch/scroll.
+const WEB_NO_TOUCH_SCROLL = (Platform.OS === 'web' ? { touchAction: 'none' } : {}) as object;
+if (Platform.OS === 'web') (globalThis as any).__bs = { cam, hud: null as unknown };
+const STICK_R = 60; // play thumbstick radius (points)
+const FLY_R = 46; // edit camera joystick radius
+const inRect = (x: number, y: number, r: { x: number; y: number; w: number; h: number }) => x >= r.x - 6 && x <= r.x + r.w + 6 && y >= r.y - 6 && y <= r.y + r.h + 6;
+
+/** Shared, mutable control state read every frame (no React re-render per touch move). */
+export const hud = {
+  stickBase: new Animated.ValueXY({ x: 0, y: 0 }),
+  stickKnob: new Animated.ValueXY({ x: 0, y: 0 }),
+  stickOn: new Animated.Value(0),
+  flyKnob: new Animated.ValueXY({ x: 0, y: 0 }),
+  fly: { move: [0, 0] as [number, number], up: 0, held: 0 },
+};
+if (Platform.OS === 'web') (globalThis as any).__bs.hud = hud;
+
 interface Drag { info: HandleInfo; parts: Instance[]; start: number | Vec3; drafts: Draft[] }
 
-function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) {
+/** Camera "look around" that turns in place (the camera stays put; the focus point swings). */
+function lookInPlace(dx: number, dy: number) {
+  const cp0 = Math.cos(cam.pitch);
+  const pos: Vec3 = [cam.target[0] + cam.dist * cp0 * Math.sin(cam.yaw), cam.target[1] + cam.dist * Math.sin(cam.pitch), cam.target[2] + cam.dist * cp0 * Math.cos(cam.yaw)];
+  cam.yaw -= dx * 0.006;
+  cam.pitch = Math.min(1.45, Math.max(-1.45, cam.pitch + dy * 0.006));
+  const cp = Math.cos(cam.pitch);
+  cam.target = [pos[0] - cam.dist * cp * Math.sin(cam.yaw), pos[1] - cam.dist * Math.sin(cam.pitch), pos[2] - cam.dist * cp * Math.cos(cam.yaw)];
+}
+
+function createEditGestures(size: React.MutableRefObject<{ w: number; h: number }>) {
   let drag: Drag | null = null;
   let liveQueued = false;
-  let last: { x: number; y: number } | null = null;
   let pinch: { d: number; cx: number; cy: number } | null = null;
   let start = { x: 0, y: 0, t: 0 };
   let moved = false;
-
-  const loc = (e: GestureResponderEvent) => ({ x: e.nativeEvent.locationX, y: e.nativeEvent.locationY });
 
   const dragValue = (info: HandleInfo, ray: Ray): number | Vec3 | null => {
     if (info.kind === 'rotate') return rayPlane(ray, info.origin, info.dir);
     return closestOnAxis(ray, info.origin, info.dir);
   };
 
-  return PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onPanResponderGrant: (e) => {
-      const { x, y } = loc(e);
+  return {
+    begin(x: number, y: number) {
       start = { x, y, t: Date.now() };
       moved = false;
-      last = { x, y };
       pinch = null;
       drag = null;
       const st = useStudio.getState();
@@ -655,13 +720,13 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
       if (v === null) return;
       drag = { info, parts: partsIn(st.world, st.selection), start: v, drafts: [] };
     },
-    onPanResponderMove: (e) => {
-      const touches = e.nativeEvent.touches;
-      const { x, y } = loc(e);
-      if (Math.hypot(x - start.x, y - start.y) > 8) moved = true;
+    extraFinger() { moved = true; pinch = null; },
+    move(view: Finger[]) {
+      const f = view[0];
+      if (Math.hypot(f.x - start.x, f.y - start.y) > 8) moved = true;
       const st = useStudio.getState();
-      if (drag && touches.length < 2) {
-        const ray = rayAt(x, y, size.current);
+      if (drag && view.length < 2) {
+        const ray = rayAt(f.x, f.y, size.current);
         if (!ray) return;
         const v = dragValue(drag.info, ray);
         if (v === null) return;
@@ -674,16 +739,19 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
           drag.drafts = rotateDrafts(w, drag.parts, info.axis, deg, info.origin);
           st.setDragReadout(`Rotate ${axisName} ${r3(deg)}°`);
         } else {
-          const raw = ((v as number) - (drag.start as number));
-          const amount = snap(raw, st.snap.move, st.snap.enabled);
-          // `amount` is measured along the handle's own direction (world or local axis, sign included).
+          const raw = (v as number) - (drag.start as number);
+          const inc = st.snap.enabled ? st.snap.move : 0;
+          // Snapping is to the world grid (absolute), not just in steps from where the drag began.
+          const amount = info.kind === 'move'
+            ? gridMoveAmount(drag.parts, info.dir, raw, inc, st.space === 'world')
+            : gridScaleAmount(drag.parts[0], info.axis, raw, inc);
           drag.drafts = info.kind === 'move'
             ? moveAlongDrafts(w, drag.parts, info.dir, amount)
             : scaleDrafts(w, drag.parts, info.axis, info.sign, amount);
           const signed = info.kind === 'move' ? amount * info.sign : amount;
           st.setDragReadout(`${info.kind === 'move' ? 'Move' : 'Scale'} ${axisName}${st.space === 'local' || info.kind === 'scale' ? ' (local)' : ''} ${signed >= 0 ? '+' : ''}${r3(signed)} studs`);
         }
-        // Coalesce to one preview update per frame so slow phones aren't flooded with re-renders.
+        // One preview update per frame so slow phones aren't flooded with re-renders.
         if (!liveQueued) {
           liveQueued = true;
           requestAnimationFrame(() => {
@@ -693,38 +761,32 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
         }
         return;
       }
-      if (touches.length >= 2) {
-        const a = touches[0], b = touches[1];
-        const d = Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY);
-        const cx = (a.pageX + b.pageX) / 2, cy = (a.pageY + b.pageY) / 2;
+      if (view.length >= 2) {
+        const a = view[0], b = view[1];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
         if (pinch) {
-          cam.dist = Math.min(800, Math.max(4, cam.dist * (pinch.d / d)));
-          if (st.mode === 'edit') {
-            // two-finger pan moves the orbit target in the ground plane
-            const k = cam.dist * 0.0025;
-            const dx = (cx - pinch.cx) * k, dy = (cy - pinch.cy) * k;
-            cam.target = [
-              cam.target[0] - dx * Math.cos(cam.yaw) - dy * Math.sin(cam.yaw),
-              cam.target[1],
-              cam.target[2] + dx * Math.sin(cam.yaw) - dy * Math.cos(cam.yaw),
-            ];
-          }
+          cam.dist = Math.min(800, Math.max(2, cam.dist * (pinch.d / Math.max(1, d))));
+          // two-finger pan moves the focus point in the ground plane
+          const k = cam.dist * 0.0025;
+          const dx = (cx - pinch.cx) * k, dy = (cy - pinch.cy) * k;
+          cam.target = [
+            cam.target[0] - dx * Math.cos(cam.yaw) - dy * Math.sin(cam.yaw),
+            cam.target[1],
+            cam.target[2] + dx * Math.sin(cam.yaw) - dy * Math.cos(cam.yaw),
+          ];
         }
         pinch = { d, cx, cy };
-        last = null;
         bridge.invalidate();
         return;
       }
       pinch = null;
-      if (last) {
-        cam.yaw -= (x - last.x) * 0.008;
-        cam.pitch = Math.min(1.5, Math.max(-0.2, cam.pitch + (y - last.y) * 0.008));
-        bridge.invalidate();
-      }
-      last = { x, y };
+      lookInPlace(f.x - f.px, f.y - f.py);
+      bridge.invalidate();
     },
-    onPanResponderRelease: (e) => {
+    end() {
       const st = useStudio.getState();
+      pinch = null;
       if (drag) {
         const label = drag.info.kind === 'move' ? 'Move' : drag.info.kind === 'scale' ? 'Scale' : 'Rotate';
         st.endLive(drag.drafts, label);
@@ -749,8 +811,196 @@ function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) 
         st.tapInViewport(id && id !== 'baseplate' ? id : null);
       }
     },
-    onPanResponderTerminate: () => {
+    cancel() {
       if (drag) { useStudio.getState().endLive(null, ''); useStudio.getState().setDragReadout(null); drag = null; }
+    },
+  };
+}
+
+function createViewportRouter(
+  size: React.MutableRefObject<{ w: number; h: number }>,
+  insets: React.MutableRefObject<Insets>,
+  input: React.MutableRefObject<Input>,
+  origin: { x: number; y: number },
+) {
+  const edit = createEditGestures(size);
+  let lookPinch: number | null = null;
+  const views = (all: Finger[], role: string) => all.filter((f) => f.role === role);
+  const L = () => hudLayout(size.current.w, size.current.h, insets.current);
+  const stickCenter = { x: 0, y: 0 };
+
+  const setStick = (f: Finger) => {
+    // Dynamic thumbstick: the centre follows the finger once it goes past the rim.
+    let dx = f.x - stickCenter.x, dy = f.y - stickCenter.y;
+    const len = Math.hypot(dx, dy);
+    if (len > STICK_R) {
+      stickCenter.x += dx * (1 - STICK_R / len); stickCenter.y += dy * (1 - STICK_R / len);
+      dx = f.x - stickCenter.x; dy = f.y - stickCenter.y;
+      hud.stickBase.setValue(stickCenter);
+    }
+    const k = Math.min(1, Math.hypot(dx, dy) / STICK_R);
+    const n = Math.hypot(dx, dy) || 1;
+    // A small dead zone, then full range: easier to walk straight.
+    const m = k < 0.12 ? 0 : (k - 0.12) / 0.88;
+    input.current.move = [(dx / n) * m, (dy / n) * m];
+    hud.stickKnob.setValue({ x: (dx / n) * k * STICK_R, y: (dy / n) * k * STICK_R });
+  };
+  const setFly = (f: Finger) => {
+    const c = L().fly;
+    const dx = f.x - c.x, dy = f.y - c.y;
+    const n = Math.hypot(dx, dy) || 1;
+    const k = Math.min(1, n / FLY_R);
+    hud.fly.move = k < 0.1 ? [0, 0] : [(dx / n) * k, (dy / n) * k];
+    hud.flyKnob.setValue({ x: (dx / n) * k * FLY_R, y: (dy / n) * k * FLY_R });
+  };
+
+  return createRouter(origin, {
+    roleAt: (x, y) => {
+      const st = useStudio.getState();
+      const l = L();
+      if (st.mode === 'play') {
+        if (st.playMode === 'run') return 'look';
+        if (Math.hypot(x - l.jump.x, y - l.jump.y) <= l.jump.r + 10) return 'jump';
+        if (x < size.current.w * 0.42 && y > size.current.h * 0.35) return 'stick';
+        return 'look';
+      }
+      if (st.flyControls) {
+        if (Math.hypot(x - l.fly.x, y - l.fly.y) <= l.fly.r + 8) return 'fly';
+        if (inRect(x, y, l.up)) return 'up';
+        if (inRect(x, y, l.down)) return 'down';
+      }
+      return 'view';
+    },
+    active: (on) => useStudio.getState().setInteracting(on),
+    down: (f, all) => {
+      switch (f.role) {
+        case 'stick':
+          if (views(all, 'stick').length > 1) { f.role = 'look'; break; }
+          stickCenter.x = f.x; stickCenter.y = f.y;
+          hud.stickBase.setValue(stickCenter);
+          hud.stickKnob.setValue({ x: 0, y: 0 });
+          hud.stickOn.setValue(1);
+          break;
+        case 'jump': input.current.jump = true; input.current.jumpHeld = true; break;
+        case 'fly': hud.fly.held = Date.now(); setFly(f); break;
+        case 'up': hud.fly.up = 1; hud.fly.held = Date.now(); break;
+        case 'down': hud.fly.up = -1; hud.fly.held = Date.now(); break;
+        case 'look': lookPinch = null; break;
+        case 'view': {
+          const v = views(all, 'view');
+          if (v.length === 1) edit.begin(f.x, f.y);
+          else edit.extraFinger();
+          break;
+        }
+      }
+      bridge.invalidate();
+    },
+    move: (moved, all) => {
+      for (const f of moved) {
+        if (f.role === 'stick') setStick(f);
+        else if (f.role === 'fly') setFly(f);
+      }
+      const looks = views(all, 'look');
+      if (looks.some((f) => moved.includes(f))) {
+        if (looks.length >= 2) {
+          const d = Math.hypot(looks[0].x - looks[1].x, looks[0].y - looks[1].y);
+          if (lookPinch) cam.dist = Math.min(80, Math.max(4, cam.dist * (lookPinch / Math.max(1, d))));
+          lookPinch = d;
+        } else {
+          lookPinch = null;
+          const f = looks[0];
+          cam.yaw -= (f.x - f.px) * 0.008;
+          cam.pitch = Math.min(1.4, Math.max(-0.6, cam.pitch + (f.y - f.py) * 0.008));
+        }
+      }
+      const v = views(all, 'view');
+      if (v.length && v.some((f) => moved.includes(f))) edit.move(v);
+      bridge.invalidate();
+    },
+    up: (f, all) => {
+      switch (f.role) {
+        case 'stick':
+          input.current.move = [0, 0];
+          hud.stickKnob.setValue({ x: 0, y: 0 });
+          hud.stickBase.setValue(L().stickHome);
+          hud.stickOn.setValue(0);
+          break;
+        case 'jump': input.current.jumpHeld = false; break;
+        case 'fly': hud.fly.move = [0, 0]; hud.flyKnob.setValue({ x: 0, y: 0 }); break;
+        case 'up': case 'down': hud.fly.up = 0; break;
+        case 'look':
+          lookPinch = null;
+          if (Math.hypot(f.x - f.sx, f.y - f.sy) < 10 && Date.now() - f.t < 350) bridge.onPlayTap?.(f.x, f.y, size.current);
+          break;
+        case 'view':
+          if (!views(all, 'view').length) edit.end();
+          break;
+      }
+      bridge.invalidate();
     },
   });
 }
+
+/** Edit mode: flies the camera from the on-screen joystick and up/down buttons (Studio's WASD + Q/E). */
+function FlyCam() {
+  useFrame((_s, dt) => {
+    const f = hud.fly;
+    const [jx, jy] = f.move;
+    if (!jx && !jy && !f.up) return;
+    // Speeds up the longer you hold, like Studio's camera.
+    const held = (Date.now() - f.held) / 1000;
+    const speed = 22 * (1 + Math.min(3, held * 1.2)) * Math.max(0.3, cam.dist / 40);
+    const cp = Math.cos(cam.pitch);
+    const fwd: Vec3 = [-cp * Math.sin(cam.yaw), -Math.sin(cam.pitch), -cp * Math.cos(cam.yaw)];
+    const right: Vec3 = [Math.cos(cam.yaw), 0, -Math.sin(cam.yaw)];
+    const s = speed * Math.min(dt, 0.05);
+    cam.target = [
+      cam.target[0] + (right[0] * jx - fwd[0] * jy) * s,
+      cam.target[1] + (-fwd[1] * jy + f.up) * s,
+      cam.target[2] + (right[2] * jx - fwd[2] * jy) * s,
+    ];
+    bridge.invalidate();
+  });
+  return null;
+}
+
+/** On-screen controls drawn over the 3D view. Touches go to the router underneath. */
+function Hud({ w, h, insets }: { w: number; h: number; insets: Insets }) {
+  const mode = useStudio((s) => s.mode);
+  const playMode = useStudio((s) => s.playMode);
+  const flyControls = useStudio((s) => s.flyControls);
+  const l = hudLayout(w, h, insets);
+  useEffect(() => { hud.stickBase.setValue(l.stickHome); }, [l.stickHome.x, l.stickHome.y]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (mode === 'play') {
+    if (playMode === 'run') return null;
+    return (
+      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+        <Animated.View style={[hs.stickBase, { opacity: hud.stickOn.interpolate({ inputRange: [0, 1], outputRange: [0.45, 1] }), transform: [{ translateX: Animated.subtract(hud.stickBase.x, STICK_R) }, { translateY: Animated.subtract(hud.stickBase.y, STICK_R) }] }]}>
+          <Animated.View style={[hs.stickKnob, { transform: hud.stickKnob.getTranslateTransform() }]} />
+        </Animated.View>
+        <View style={[hs.jump, { left: l.jump.x - l.jump.r, top: l.jump.y - l.jump.r, width: l.jump.r * 2, height: l.jump.r * 2, borderRadius: l.jump.r }]}>
+          <Icon name="chevronUp" size={34} color="#fff" />
+        </View>
+      </View>
+    );
+  }
+  if (!flyControls) return null;
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <View style={[hs.flyBase, { left: l.fly.x - FLY_R, top: l.fly.y - FLY_R }]}>
+        <Animated.View style={[hs.flyKnob, { transform: hud.flyKnob.getTranslateTransform() }]} />
+      </View>
+      <View style={[hs.flyBtn, { left: l.up.x, top: l.up.y }]}><Icon name="chevronUp" size={20} color="#fff" /></View>
+      <View style={[hs.flyBtn, { left: l.down.x, top: l.down.y }]}><Icon name="chevronDown" size={20} color="#fff" /></View>
+    </View>
+  );
+}
+
+const hs = StyleSheet.create({
+  stickBase: { position: 'absolute', left: 0, top: 0, width: STICK_R * 2, height: STICK_R * 2, borderRadius: STICK_R, backgroundColor: 'rgba(0,0,0,0.3)', borderWidth: 2, borderColor: 'rgba(255,255,255,0.45)', alignItems: 'center', justifyContent: 'center' },
+  stickKnob: { width: 56, height: 56, borderRadius: 28, backgroundColor: 'rgba(255,255,255,0.85)' },
+  jump: { position: 'absolute', backgroundColor: 'rgba(0,0,0,0.3)', borderWidth: 2, borderColor: 'rgba(255,255,255,0.55)', alignItems: 'center', justifyContent: 'center' },
+  flyBase: { position: 'absolute', width: FLY_R * 2, height: FLY_R * 2, borderRadius: FLY_R, backgroundColor: 'rgba(0,0,0,0.22)', borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.4)', alignItems: 'center', justifyContent: 'center' },
+  flyKnob: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.75)' },
+  flyBtn: { position: 'absolute', width: 44, height: 44, borderRadius: 8, backgroundColor: 'rgba(0,0,0,0.3)', borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.4)', alignItems: 'center', justifyContent: 'center' },
+});
