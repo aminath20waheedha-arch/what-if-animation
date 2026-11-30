@@ -1,8 +1,21 @@
+import React from 'react';
 import { registerRootComponent } from 'expo';
+import { CrashBoundary, CrashScreen, installCrashHandler } from './src/crash';
 
-import App from './App';
+// Catch JavaScript errors before anything else loads, so a startup failure shows a message
+// instead of closing the app.
+installCrashHandler();
 
-// registerRootComponent calls AppRegistry.registerComponent('main', () => App);
-// It also ensures that whether you load the app in Expo Go or in a native build,
-// the environment is set up appropriately
-registerRootComponent(App);
+let Root: React.ComponentType;
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const App = require('./App').default as React.ComponentType;
+  Root = () => React.createElement(CrashBoundary, null, React.createElement(App));
+} catch (e) {
+  const err = e as Error;
+  Root = () => React.createElement(CrashScreen, { error: { message: `While loading the app: ${err?.message ?? e}`, stack: String(err?.stack ?? '') } });
+}
+
+// registerRootComponent calls AppRegistry.registerComponent('main', () => Root) and sets up
+// the environment for Expo Go or a native build.
+registerRootComponent(Root);
