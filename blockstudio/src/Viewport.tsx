@@ -1,153 +1,548 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, StyleSheet, View, GestureResponderEvent } from 'react-native';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { GestureResponderEvent, LayoutChangeEvent, PanResponder, StyleSheet, View } from 'react-native';
 import { Canvas, useFrame, useThree } from '@react-three/fiber/native';
 import * as THREE from 'three';
-import { Part } from './model';
-import { useStudio } from './store';
-import { Player, stepPlayer } from './play';
+import { cam } from './camera';
+import { partsIn } from './edits';
+import { AXES, Axis, Ray, angleAround, closestOnAxis, moveDrafts, rayPlane, rotateDrafts, scaleDrafts, snap } from './gizmo';
+import { Draft } from './journal';
+import { Instance, Shape, Vec3, World, boundsOf, rotationMatrix, workspaceParts } from './model';
+import { Input, Sim } from './physics';
+import { Batch, MatClass, buildBatches, sameItems } from './render';
+import { useShownWorld, useStudio } from './store';
+import { T } from './theme';
 
-export interface Cam { yaw: number; pitch: number; dist: number; target: [number, number, number] }
+// ---------- shared three.js resources ----------
 
-function PartMesh({ part, selected, onPick }: { part: Part; selected: boolean; onPick: (id: string) => void }) {
-  const geo = useMemo(() => {
-    switch (part.shape) {
-      case 'sphere': return new THREE.SphereGeometry(0.5, 24, 16);
-      case 'cylinder': return new THREE.CylinderGeometry(0.5, 0.5, 1, 24);
-      case 'wedge': {
-        const s = new THREE.Shape();
-        s.moveTo(-0.5, -0.5); s.lineTo(0.5, -0.5); s.lineTo(-0.5, 0.5); s.closePath();
-        const g = new THREE.ExtrudeGeometry(s, { depth: 1, bevelEnabled: false });
-        g.translate(0, 0, -0.5);
-        return g;
-      }
-      default: return new THREE.BoxGeometry(1, 1, 1);
-    }
-  }, [part.shape]);
-  return (
-    <group position={part.pos} rotation={[0, (part.rotY * Math.PI) / 180, 0]} scale={part.size}>
-      <mesh geometry={geo} onClick={(e) => { e.stopPropagation(); onPick(part.id); }}>
-        <meshStandardMaterial color={part.color} emissive={selected ? '#3a7bff' : '#000000'} emissiveIntensity={selected ? 0.55 : 0} />
-      </mesh>
-    </group>
-  );
+const D2R = Math.PI / 180;
+
+function wedgeGeometry(): THREE.BufferGeometry {
+  // Same vertices as the physics wedge: full bottom, vertical back (+Z), slope to the front (-Z).
+  const v = [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [0.5, 0.5, 0.5]];
+  const tris = [[0, 1, 2], [0, 2, 3], [3, 2, 5], [3, 5, 4], [0, 4, 5], [0, 5, 1], [0, 3, 4], [1, 5, 2]];
+  const pos: number[] = [];
+  for (const t of tris) for (const i of t) pos.push(...v[i]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
 }
 
-function CameraRig({ cam, follow }: { cam: React.MutableRefObject<Cam>; follow: React.MutableRefObject<Player | null> }) {
+const GEOS: Record<Shape, THREE.BufferGeometry> = {
+  Block: new THREE.BoxGeometry(1, 1, 1),
+  Ball: new THREE.SphereGeometry(0.5, 20, 14),
+  Cylinder: new THREE.CylinderGeometry(0.5, 0.5, 1, 20).rotateZ(-Math.PI / 2), // Roblox cylinders run along X
+  Wedge: wedgeGeometry(),
+};
+
+const matCache = new Map<string, THREE.MeshStandardMaterial>();
+function materialFor(mat: MatClass, opacity: number): THREE.MeshStandardMaterial {
+  const key = mat + opacity;
+  let m = matCache.get(key);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({
+      roughness: mat === 'smooth' || mat === 'glass' ? 0.25 : mat === 'metal' ? 0.35 : 0.8,
+      metalness: mat === 'metal' ? 0.6 : 0,
+      transparent: opacity < 1,
+      opacity,
+      depthWrite: opacity >= 1,
+    });
+    if (mat === 'neon') { m.emissive = new THREE.Color('#ffffff'); m.emissiveIntensity = 0.6; m.toneMapped = false; }
+    matCache.set(key, m);
+  }
+  return m;
+}
+
+const tmpM = new THREE.Matrix4();
+const tmpQ = new THREE.Quaternion();
+const tmpE = new THREE.Euler(0, 0, 0, 'YXZ'); // three's YXZ == Ry*Rx*Rz == Roblox orientation order
+const tmpC = new THREE.Color();
+const tmpV = new THREE.Vector3();
+const tmpS = new THREE.Vector3();
+
+function partMatrix(inst: Instance, out: THREE.Matrix4) {
+  const p = inst.props!;
+  tmpE.set(p.orientation[0] * D2R, p.orientation[1] * D2R, p.orientation[2] * D2R, 'YXZ');
+  tmpQ.setFromEuler(tmpE);
+  const s = p.shape === 'Ball' ? Math.min(p.size[0], p.size[1], p.size[2]) : 0;
+  tmpS.set(s || p.size[0], s || p.size[1], s || p.size[2]);
+  if (p.shape === 'Cylinder') { const r = Math.min(p.size[1], p.size[2]); tmpS.set(p.size[0], r, r); }
+  out.compose(tmpV.set(p.position[0], p.position[1], p.position[2]), tmpQ, tmpS);
+}
+
+/** Bridge from the GL tree to the gesture layer (camera, picking targets, invalidate). */
+const bridge = {
+  camera: null as THREE.Camera | null,
+  invalidate: () => {},
+  batches: [] as THREE.InstancedMesh[],
+  handles: [] as THREE.Object3D[],
+  dynamic: [] as THREE.Object3D[],
+};
+
+// ---------- scene pieces ----------
+
+function Bridge() {
+  const { camera, invalidate } = useThree();
+  bridge.camera = camera;
+  bridge.invalidate = invalidate;
+  return null;
+}
+
+function CameraRig({ follow }: { follow: React.MutableRefObject<Sim | null> }) {
   const { camera } = useThree();
   useFrame(() => {
-    const c = cam.current;
-    if (follow.current) c.target = [...follow.current.pos] as [number, number, number];
+    const c = cam;
+    if (follow.current) {
+      const p = follow.current.charPosition();
+      c.target = [p[0], p[1] + 1.5, p[2]];
+    }
     const cp = Math.cos(c.pitch);
-    camera.position.set(
-      c.target[0] + c.dist * cp * Math.sin(c.yaw),
-      c.target[1] + c.dist * Math.sin(c.pitch),
-      c.target[2] + c.dist * cp * Math.cos(c.yaw),
-    );
+    camera.position.set(c.target[0] + c.dist * cp * Math.sin(c.yaw), c.target[1] + c.dist * Math.sin(c.pitch), c.target[2] + c.dist * cp * Math.cos(c.yaw));
     camera.lookAt(c.target[0], c.target[1], c.target[2]);
   });
   return null;
 }
 
-function PlayerBody({ player, input }: { player: React.MutableRefObject<Player>; input: React.MutableRefObject<{ move: [number, number]; jump: boolean }> }) {
-  const ref = useRef<THREE.Mesh>(null);
-  const parts = useStudio((s) => s.h.present.parts);
-  const partsRef = useRef(parts);
-  partsRef.current = parts;
-  useFrame((state, delta) => {
-    const dt = Math.min(delta, 1 / 30);
-    // joystick is relative to the camera's yaw
-    const yaw = Math.atan2(state.camera.position.x - player.current.pos[0], state.camera.position.z - player.current.pos[2]);
-    const [jx, jz] = input.current.move;
-    const mx = jx * Math.cos(yaw) - jz * Math.sin(yaw);
-    const mz = -jx * Math.sin(yaw) - jz * Math.cos(yaw);
-    player.current = stepPlayer(player.current, partsRef.current, [mx, mz], input.current.jump, dt);
-    input.current.jump = false;
-    ref.current?.position.set(...player.current.pos);
+function InstancedBatch({ batch, capacity }: { batch: Batch; capacity: number }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const last = useRef<Instance[]>([]);
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    if (!mesh || sameItems(last.current, batch.items)) return;
+    last.current = batch.items;
+    batch.items.forEach((inst, i) => {
+      partMatrix(inst, tmpM);
+      mesh.setMatrixAt(i, tmpM);
+      mesh.setColorAt(i, tmpC.set(inst.props!.color));
+    });
+    mesh.count = batch.items.length;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere(); // used by frustum culling
+    mesh.userData.ids = batch.items.map((i) => i.id);
+    bridge.invalidate();
   });
+  useEffect(() => {
+    const mesh = ref.current!;
+    bridge.batches.push(mesh);
+    return () => { bridge.batches = bridge.batches.filter((m) => m !== mesh); };
+  }, []);
+  return <instancedMesh ref={ref} args={[GEOS[batch.shape], materialFor(batch.mat, batch.opacity), capacity]} frustumCulled />;
+}
+
+const nextPow2 = (n: number) => 2 ** Math.ceil(Math.log2(Math.max(4, n)));
+
+function Parts({ world, hide }: { world: World; hide?: Set<string> }) {
+  const batches = useMemo(() => buildBatches(world, hide), [world, hide]);
   return (
-    <mesh ref={ref}>
-      <boxGeometry args={[1, 2, 1]} />
-      <meshStandardMaterial color="#ffd54f" />
-    </mesh>
+    <>
+      {batches.map((b) => {
+        const cap = nextPow2(b.items.length);
+        return <InstancedBatch key={b.key + ':' + cap} batch={b} capacity={cap} />;
+      })}
+    </>
   );
 }
 
-export function Viewport({ input }: { input: React.MutableRefObject<{ move: [number, number]; jump: boolean }> }) {
-  const parts = useStudio((s) => s.h.present.parts);
-  const selected = useStudio((s) => s.selected);
-  const select = useStudio((s) => s.select);
-  const mode = useStudio((s) => s.mode);
-  const cam = useRef<Cam>({ yaw: 0.7, pitch: 0.55, dist: 22, target: [0, 1, 0] });
-  const player = useRef<Player>({ pos: [0, 3, 0], vel: [0, 0, 0], onGround: false });
-  const follow = useRef<Player | null>(null);
-  const [, force] = useState(0);
+const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+const selMat = new THREE.LineBasicMaterial({ color: T.accent });
 
-  useEffect(() => {
-    if (mode === 'play') {
-      player.current = { pos: [0, 3, 0], vel: [0, 0, 0], onGround: false };
-      follow.current = player.current;
-      cam.current.dist = 14;
-    } else {
-      follow.current = null;
-      cam.current.target = [0, 1, 0];
-      cam.current.dist = 22;
+function SelectionBoxes({ world, selection }: { world: World; selection: string[] }) {
+  const boxes = useMemo(() => {
+    const out: { key: string; m: THREE.Matrix4 }[] = [];
+    for (const id of selection.slice(0, 100)) {
+      const inst = world.byId[id];
+      if (!inst) continue;
+      const m = new THREE.Matrix4();
+      if (inst.props) {
+        const p = inst.props;
+        tmpE.set(p.orientation[0] * D2R, p.orientation[1] * D2R, p.orientation[2] * D2R, 'YXZ');
+        m.compose(new THREE.Vector3(...p.position), new THREE.Quaternion().setFromEuler(tmpE), new THREE.Vector3(p.size[0] + 0.1, p.size[1] + 0.1, p.size[2] + 0.1));
+      } else {
+        const b = boundsOf(world, [id]);
+        if (!b) continue;
+        m.compose(new THREE.Vector3((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2), new THREE.Quaternion(),
+          new THREE.Vector3(b.max[0] - b.min[0] + 0.2, b.max[1] - b.min[1] + 0.2, b.max[2] - b.min[2] + 0.2));
+      }
+      out.push({ key: id, m });
     }
-    force((n) => n + 1);
-  }, [mode]);
-
-  // keep camera following the live player object
-  useEffect(() => {
-    if (mode !== 'play') return;
-    const id = setInterval(() => { follow.current = player.current; }, 16);
-    return () => clearInterval(id);
-  }, [mode]);
-
-  // one finger drags to orbit, two fingers pinch to zoom
-  const pinch = useRef<number | null>(null);
-  const last = useRef<{ x: number; y: number } | null>(null);
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) + Math.abs(g.dy) > 6,
-        onPanResponderGrant: (e: GestureResponderEvent) => {
-          last.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
-          pinch.current = null;
-        },
-        onPanResponderMove: (e: GestureResponderEvent) => {
-          const t = e.nativeEvent.touches;
-          const c = cam.current;
-          if (t.length >= 2) {
-            const d = Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY);
-            if (pinch.current != null) c.dist = Math.min(80, Math.max(4, c.dist * (pinch.current / d)));
-            pinch.current = d;
-            return;
-          }
-          pinch.current = null;
-          const { pageX: x, pageY: y } = e.nativeEvent;
-          if (last.current) {
-            c.yaw -= (x - last.current.x) * 0.01;
-            c.pitch = Math.min(1.45, Math.max(0.05, c.pitch + (y - last.current.y) * 0.01));
-          }
-          last.current = { x, y };
-        },
-      }),
-    [],
+    return out;
+  }, [world, selection]);
+  return (
+    <>
+      {boxes.map((b) => (
+        <lineSegments key={b.key} geometry={edgeGeo} material={selMat} matrixAutoUpdate={false} matrix={b.m} />
+      ))}
+    </>
   );
+}
+
+// ---------- transform handles ----------
+
+type HandleKind = 'move' | 'scale' | 'rotate';
+interface HandleInfo { kind: HandleKind; axis: Axis; sign: 1 | -1; dir: Vec3; origin: Vec3 }
+
+const AXIS_COLORS = [T.axisX, T.axisY, T.axisZ];
+const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+const coneGeo = new THREE.ConeGeometry(0.45, 1, 16);
+const ballGeo = new THREE.SphereGeometry(0.45, 16, 12);
+const hitGeo = new THREE.SphereGeometry(1.1, 8, 6); // large invisible finger target
+const ringGeo = new THREE.TorusGeometry(1, 0.015, 6, 64);
+const handleMats = new Map<string, THREE.MeshBasicMaterial>();
+const handleMat = (color: string, opacity = 0.95) => {
+  const k = color + opacity;
+  let m = handleMats.get(k);
+  if (!m) { m = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity }); handleMats.set(k, m); }
+  return m;
+};
+
+/** Screen-constant handle scale: ~70 px across at fov 55 on a phone, well above 44 pt. */
+const handleScale = () => Math.max(0.6, cam.dist * 0.045);
+
+function Handles({ world, selection, tool }: { world: World; selection: string[]; tool: string }) {
+  const group = useRef<THREE.Group>(null);
+  const parts = useMemo(() => partsIn(world, selection), [world, selection]);
+  const layout = useMemo(() => {
+    if (!parts.length || tool === 'select') return null;
+    const b = boundsOf(world, selection)!;
+    const center: Vec3 = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+    const half: Vec3 = [(b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2];
+    return { center, half };
+  }, [world, selection, parts, tool]);
+
+  // Rebuild every frame so handles keep a constant on-screen size while zooming.
+  useFrame(() => {
+    const g = group.current;
+    if (!g) return;
+    g.clear();
+    bridge.handles = [];
+    if (!layout) return;
+    const s = handleScale();
+    const add = (info: HandleInfo, pos: Vec3, geo: THREE.BufferGeometry, color: string, rot?: THREE.Quaternion) => {
+      const vis = new THREE.Mesh(geo, handleMat(color));
+      vis.renderOrder = 10;
+      vis.position.set(...pos);
+      vis.scale.setScalar(s);
+      if (rot) vis.quaternion.copy(rot);
+      const hit = new THREE.Mesh(hitGeo, hitMat);
+      hit.position.set(...pos);
+      hit.scale.setScalar(s);
+      hit.userData.handle = info;
+      g.add(vis, hit);
+      bridge.handles.push(hit);
+    };
+    const { center, half } = layout;
+    if (tool === 'move') {
+      for (const axis of [0, 1, 2] as Axis[]) for (const sign of [1, -1] as const) {
+        const dir: Vec3 = [0, 0, 0]; dir[axis] = sign;
+        const pos: Vec3 = [center[0] + dir[0] * (half[axis] + s * 1.6), center[1] + dir[1] * (half[axis] + s * 1.6), center[2] + dir[2] * (half[axis] + s * 1.6)];
+        const rot = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...dir));
+        add({ kind: 'move', axis, sign, dir, origin: center }, pos, coneGeo, AXIS_COLORS[axis], rot);
+      }
+    } else if (tool === 'scale') {
+      const p = parts[0].props!;
+      const m = rotationMatrix(p.orientation);
+      for (const axis of [0, 1, 2] as Axis[]) for (const sign of [1, -1] as const) {
+        const local: Vec3 = [m[axis] * sign, m[3 + axis] * sign, m[6 + axis] * sign];
+        const off = p.size[axis] / 2 + s * 1.4;
+        add({ kind: 'scale', axis, sign, dir: local, origin: p.position }, [p.position[0] + local[0] * off, p.position[1] + local[1] * off, p.position[2] + local[2] * off], ballGeo, AXIS_COLORS[axis]);
+      }
+    } else if (tool === 'rotate') {
+      const r = Math.max(half[0], half[1], half[2]) + s * 2;
+      const ringPos: Vec3[] = [[0, 0, r], [r, 0, 0], [0, r, 0]]; // handle on each ring (X ring in YZ, Y ring in XZ, Z ring in XY)
+      for (const axis of [0, 1, 2] as Axis[]) {
+        const ring = new THREE.Mesh(ringGeo, handleMat(AXIS_COLORS[axis], 0.8));
+        ring.renderOrder = 9;
+        ring.scale.setScalar(r);
+        ring.position.set(...center);
+        if (axis === 0) ring.rotation.y = Math.PI / 2;
+        if (axis === 1) ring.rotation.x = Math.PI / 2;
+        g.add(ring);
+        const pos: Vec3 = [center[0] + ringPos[axis][0], center[1] + ringPos[axis][1], center[2] + ringPos[axis][2]];
+        add({ kind: 'rotate', axis, sign: 1, dir: AXES[axis], origin: center }, pos, ballGeo, AXIS_COLORS[axis]);
+      }
+    }
+  });
+  return <group ref={group} />;
+}
+
+// ---------- play mode ----------
+
+const charColors = { head: '#f5cd30', torso: '#0d69ac', arms: '#f5cd30', legs: '#287f47' };
+
+function Character({ sim }: { sim: React.MutableRefObject<Sim | null> }) {
+  const root = useRef<THREE.Group>(null);
+  const lArm = useRef<THREE.Mesh>(null), rArm = useRef<THREE.Mesh>(null), lLeg = useRef<THREE.Mesh>(null), rLeg = useRef<THREE.Mesh>(null);
+  const phase = useRef(0);
+  useFrame((_s, dt) => {
+    const sm = sim.current;
+    if (!sm || !root.current) return;
+    const p = sm.charPosition();
+    root.current.position.set(p[0], p[1], p[2]);
+    root.current.rotation.y = sm.facing;
+    phase.current += dt * (sm.speed / 16) * 9;
+    const swing = sm.grounded ? Math.sin(phase.current) * Math.min(1, sm.speed / 8) * 0.8 : 0.3;
+    if (lArm.current) lArm.current.rotation.x = swing;
+    if (rArm.current) rArm.current.rotation.x = -swing;
+    if (lLeg.current) lLeg.current.rotation.x = -swing;
+    if (rLeg.current) rLeg.current.rotation.x = swing;
+  });
+  // R6-like proportions, 5 studs tall, centred on the physics capsule.
+  return (
+    <group ref={root}>
+      <mesh position={[0, 2, 0]}><boxGeometry args={[1.2, 1, 1.2]} /><meshStandardMaterial color={charColors.head} /></mesh>
+      <mesh position={[0, 0.5, 0]}><boxGeometry args={[2, 2, 1]} /><meshStandardMaterial color={charColors.torso} /></mesh>
+      <mesh ref={lArm} position={[-1.5, 0.5, 0]}><boxGeometry args={[1, 2, 1]} /><meshStandardMaterial color={charColors.arms} /></mesh>
+      <mesh ref={rArm} position={[1.5, 0.5, 0]}><boxGeometry args={[1, 2, 1]} /><meshStandardMaterial color={charColors.arms} /></mesh>
+      <mesh ref={lLeg} position={[-0.5, -1.5, 0]}><boxGeometry args={[1, 2, 1]} /><meshStandardMaterial color={charColors.legs} /></mesh>
+      <mesh ref={rLeg} position={[0.5, -1.5, 0]}><boxGeometry args={[1, 2, 1]} /><meshStandardMaterial color={charColors.legs} /></mesh>
+    </group>
+  );
+}
+
+/** Unanchored parts: individual meshes driven by their physics bodies. */
+function DynamicParts({ sim, parts }: { sim: React.MutableRefObject<Sim | null>; parts: Instance[] }) {
+  const refs = useRef<(THREE.Mesh | null)[]>([]);
+  useFrame(() => {
+    const sm = sim.current;
+    if (!sm) return;
+    parts.forEach((inst, i) => {
+      const m = refs.current[i];
+      const b = sm.bodies.get(inst.id);
+      if (!m || !b) return;
+      m.position.set(b.position.x, b.position.y, b.position.z);
+      m.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+    });
+  });
+  return (
+    <>
+      {parts.map((inst, i) => {
+        const p = inst.props!;
+        const s = p.shape === 'Ball' ? Math.min(...p.size) : 0;
+        const r = Math.min(p.size[1], p.size[2]);
+        const scale: Vec3 = s ? [s, s, s] : p.shape === 'Cylinder' ? [p.size[0], r, r] : p.size;
+        return (
+          <mesh key={inst.id} ref={(m) => { refs.current[i] = m; }} geometry={GEOS[p.shape]} scale={scale}>
+            <meshStandardMaterial color={p.color} transparent={p.transparency > 0} opacity={1 - p.transparency} />
+          </mesh>
+        );
+      })}
+    </>
+  );
+}
+
+function PlaySim({ sim, input, fps }: { sim: React.MutableRefObject<Sim | null>; input: React.MutableRefObject<Input>; fps: React.MutableRefObject<number> }) {
+  const frames = useRef({ n: 0, t: 0 });
+  useFrame((_s, delta) => {
+    const sm = sim.current;
+    if (!sm) return;
+    // Joystick is camera-relative: up on the stick = away from the camera.
+    const [jx, jy] = input.current.move;
+    const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw); // forward on the ground
+    const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); // right
+    const mx = rx * jx + fx * -jy;
+    const mz = rz * jx + fz * -jy;
+    sm.update(Math.min(delta, 0.1), { move: [mx, mz], jump: input.current.jump });
+    input.current.jump = false;
+    const f = frames.current;
+    f.n++; f.t += delta;
+    if (f.t >= 1) { fps.current = Math.round(f.n / f.t); f.n = 0; f.t = 0; }
+  });
+  return null;
+}
+
+// ---------- viewport ----------
+
+export interface ViewportHandle { input: React.MutableRefObject<Input>; fps: React.MutableRefObject<number> }
+
+export function Viewport({ input, fps }: ViewportHandle) {
+  const world = useShownWorld();
+  const committed = useStudio((s) => s.world);
+  const selection = useStudio((s) => s.selection);
+  const tool = useStudio((s) => s.tool);
+  const mode = useStudio((s) => s.mode);
+  const showGrid = useStudio((s) => s.showGrid);
+  const size = useRef({ w: 1, h: 1 });
+  const sim = useRef<Sim | null>(null);
+
+  // Build the simulation when Play starts; the editor world is never touched by physics.
+  const playParts = useMemo(() => {
+    if (mode !== 'play') return null;
+    const s = new Sim(committed);
+    sim.current = s;
+    const log = useStudio.getState().log;
+    log(`Physics: cannon-es, ${s.bodies.size} bodies (${s.dynamicIds.length} unanchored), gravity 196.2`);
+    log(`WebAssembly available: ${typeof (globalThis as any).WebAssembly !== 'undefined'}`);
+    const dyn = new Set(s.dynamicIds);
+    return { dynamic: workspaceParts(committed).filter((p) => dyn.has(p.id)), hide: dyn };
+  }, [mode, committed]);
+
+  useEffect(() => {
+    if (mode === 'play') { cam.dist = 18; cam.pitch = 0.35; }
+    else { sim.current = null; cam.dist = Math.max(cam.dist, 30); }
+    bridge.invalidate();
+  }, [mode]);
+
+  useEffect(() => { bridge.invalidate(); }, [world, selection, tool, showGrid]);
+
+  const gestures = useMemo(() => createGestures(size), []);
+
+  const onLayout = (e: LayoutChangeEvent) => { size.current = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height }; };
 
   return (
-    <View style={StyleSheet.absoluteFill} {...pan.panHandlers}>
-      <Canvas camera={{ fov: 55, near: 0.1, far: 400 }} onPointerMissed={() => select(null)}>
-        <color attach="background" args={['#9ad7ff']} />
-        <ambientLight intensity={0.8} />
-        <directionalLight position={[20, 40, 10]} intensity={1.4} />
-        <CameraRig cam={cam} follow={follow} />
-        {mode === 'edit' && <gridHelper args={[60, 60, '#ffffff', '#ffffff']} position={[0, 0.02, 0]} />}
-        {parts.map((p) => (
-          <PartMesh key={p.id} part={p} selected={mode === 'edit' && p.id === selected} onPick={(id) => mode === 'edit' && select(id)} />
-        ))}
-        {mode === 'play' && <PlayerBody player={player} input={input} />}
+    <View style={StyleSheet.absoluteFill} onLayout={onLayout} {...gestures.panHandlers}>
+      <Canvas camera={{ fov: 55, near: 0.5, far: 3000 }} frameloop={mode === 'play' ? 'always' : 'demand'} gl={{ antialias: false }}>
+        <Bridge />
+        <color attach="background" args={['#a7d3f5']} />
+        <fog attach="fog" args={['#a7d3f5', 600, 2000]} />
+        <hemisphereLight args={['#ffffff', '#55606e', 0.9]} />
+        <directionalLight position={[60, 120, 40]} intensity={1.6} />
+        <CameraRig follow={sim} />
+        {mode === 'edit' && showGrid && <gridHelper args={[512, 128, '#ffffff', '#8a8f99']} position={[0, 0.02, 0]} />}
+        {mode === 'edit' ? (
+          <>
+            <Parts world={world} />
+            <SelectionBoxes world={world} selection={selection} />
+            <Handles world={world} selection={selection} tool={tool} />
+          </>
+        ) : playParts ? (
+          <>
+            <Parts world={committed} hide={playParts.hide} />
+            <DynamicParts sim={sim} parts={playParts.dynamic} />
+            <Character sim={sim} />
+            <PlaySim sim={sim} input={input} fps={fps} />
+          </>
+        ) : null}
       </Canvas>
     </View>
   );
+}
+
+// ---------- gestures: tap to select, drag handles, orbit, pinch-zoom, two-finger pan ----------
+
+const raycaster = new THREE.Raycaster();
+
+function rayAt(x: number, y: number, size: { w: number; h: number }): Ray | null {
+  if (!bridge.camera) return null;
+  const ndc = new THREE.Vector2((x / size.w) * 2 - 1, -(y / size.h) * 2 + 1);
+  raycaster.setFromCamera(ndc, bridge.camera);
+  const o = raycaster.ray.origin, d = raycaster.ray.direction;
+  return { o: [o.x, o.y, o.z], d: [d.x, d.y, d.z] };
+}
+
+interface Drag { info: HandleInfo; parts: Instance[]; start: number | Vec3; drafts: Draft[] }
+
+function createGestures(size: React.MutableRefObject<{ w: number; h: number }>) {
+  let drag: Drag | null = null;
+  let last: { x: number; y: number } | null = null;
+  let pinch: { d: number; cx: number; cy: number } | null = null;
+  let start = { x: 0, y: 0, t: 0 };
+  let moved = false;
+
+  const loc = (e: GestureResponderEvent) => ({ x: e.nativeEvent.locationX, y: e.nativeEvent.locationY });
+
+  const dragValue = (info: HandleInfo, ray: Ray): number | Vec3 | null => {
+    if (info.kind === 'rotate') return rayPlane(ray, info.origin, info.dir);
+    return closestOnAxis(ray, info.origin, info.dir);
+  };
+
+  return PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
+    onPanResponderGrant: (e) => {
+      const { x, y } = loc(e);
+      start = { x, y, t: Date.now() };
+      moved = false;
+      last = { x, y };
+      pinch = null;
+      drag = null;
+      const st = useStudio.getState();
+      if (st.mode !== 'edit' || st.tool === 'select' || !st.selection.length) return;
+      const ray = rayAt(x, y, size.current);
+      if (!ray || !bridge.camera) return;
+      raycaster.set(new THREE.Vector3(...ray.o), new THREE.Vector3(...ray.d));
+      const hit = raycaster.intersectObjects(bridge.handles, false)[0];
+      const info = hit?.object.userData.handle as HandleInfo | undefined;
+      if (!info) return;
+      const v = dragValue(info, ray);
+      if (v === null) return;
+      drag = { info, parts: partsIn(st.world, st.selection), start: v, drafts: [] };
+    },
+    onPanResponderMove: (e) => {
+      const touches = e.nativeEvent.touches;
+      const { x, y } = loc(e);
+      if (Math.hypot(x - start.x, y - start.y) > 8) moved = true;
+      const st = useStudio.getState();
+      if (drag && touches.length < 2) {
+        const ray = rayAt(x, y, size.current);
+        if (!ray) return;
+        const v = dragValue(drag.info, ray);
+        if (v === null) return;
+        const { info } = drag;
+        const w = st.world;
+        if (info.kind === 'rotate') {
+          const deg = snap(angleAround(info.origin, info.dir, drag.start as Vec3, v as Vec3), st.snap.rotate, st.snap.enabled);
+          drag.drafts = rotateDrafts(w, drag.parts, info.axis, deg, info.origin);
+        } else {
+          const raw = ((v as number) - (drag.start as number));
+          const amount = snap(raw, st.snap.move, st.snap.enabled);
+          // `amount` is measured along the handle's direction, which already carries the sign.
+          drag.drafts = info.kind === 'move'
+            ? moveDrafts(w, drag.parts, info.axis, amount * info.sign)
+            : scaleDrafts(w, drag.parts, info.axis, info.sign, amount);
+        }
+        st.beginLive(drag.drafts);
+        return;
+      }
+      if (touches.length >= 2) {
+        const a = touches[0], b = touches[1];
+        const d = Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY);
+        const cx = (a.pageX + b.pageX) / 2, cy = (a.pageY + b.pageY) / 2;
+        if (pinch) {
+          cam.dist = Math.min(800, Math.max(4, cam.dist * (pinch.d / d)));
+          if (st.mode === 'edit') {
+            // two-finger pan moves the orbit target in the ground plane
+            const k = cam.dist * 0.0025;
+            const dx = (cx - pinch.cx) * k, dy = (cy - pinch.cy) * k;
+            cam.target = [
+              cam.target[0] - dx * Math.cos(cam.yaw) - dy * Math.sin(cam.yaw),
+              cam.target[1],
+              cam.target[2] + dx * Math.sin(cam.yaw) - dy * Math.cos(cam.yaw),
+            ];
+          }
+        }
+        pinch = { d, cx, cy };
+        last = null;
+        bridge.invalidate();
+        return;
+      }
+      pinch = null;
+      if (last) {
+        cam.yaw -= (x - last.x) * 0.008;
+        cam.pitch = Math.min(1.5, Math.max(-0.2, cam.pitch + (y - last.y) * 0.008));
+        bridge.invalidate();
+      }
+      last = { x, y };
+    },
+    onPanResponderRelease: (e) => {
+      const st = useStudio.getState();
+      if (drag) {
+        const label = drag.info.kind === 'move' ? 'Move' : drag.info.kind === 'scale' ? 'Scale' : 'Rotate';
+        st.endLive(drag.drafts, label);
+        drag = null;
+        return;
+      }
+      if (!moved && st.mode === 'edit' && Date.now() - start.t < 400) {
+        const ray = rayAt(start.x, start.y, size.current);
+        if (!ray) return;
+        raycaster.set(new THREE.Vector3(...ray.o), new THREE.Vector3(...ray.d));
+        const hit = raycaster.intersectObjects(bridge.batches, false)[0];
+        const id = hit && hit.instanceId !== undefined ? (hit.object.userData.ids as string[] | undefined)?.[hit.instanceId] : undefined;
+        st.tapInstance(id && id !== 'baseplate' ? id : null);
+      }
+    },
+    onPanResponderTerminate: () => {
+      if (drag) { useStudio.getState().endLive(null, ''); drag = null; }
+    },
+  });
 }

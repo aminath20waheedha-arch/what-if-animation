@@ -5,3 +5,6 @@ __pycache__/
 .env
 .env.*
 what-if-studio/
+
+# BlockStudio personal-use icons
+icons-local/

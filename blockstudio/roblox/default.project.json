@@ -1,0 +1,9 @@
+{
+  "name": "BlockStudioTemplate",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "$path": "src/ServerScriptService"
+    }
+  }
+}

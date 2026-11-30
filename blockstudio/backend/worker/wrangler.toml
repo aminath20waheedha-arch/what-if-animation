@@ -1,0 +1,13 @@
+# Cloudflare Worker for BlockStudio publishing.
+# Secrets (never in this file or the repo):
+#   npx wrangler secret put ROBLOX_API_KEY
+#   npx wrangler secret put PUBLISH_TOKEN
+name = "blockstudio-publish"
+main = "src/index.ts"
+compatibility_date = "2025-06-01"
+
+[vars]
+UNIVERSE_ID = "REPLACE_WITH_UNIVERSE_ID"
+PLACE_ID = "REPLACE_WITH_PLACE_ID"
+DATASTORE_NAME = "BlockStudioWorlds"
+WRITE_GAP_MS = "250"

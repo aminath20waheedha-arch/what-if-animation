@@ -1,126 +1,226 @@
-export type Shape = 'block' | 'sphere' | 'cylinder' | 'wedge';
+/**
+ * World model: a Roblox-style instance tree. Pure TypeScript, no React, no three.js.
+ * Units are studs, Y is up. Orientation is in degrees and is applied Y, then X, then Z,
+ * the same order Roblox uses for BasePart.Orientation.
+ */
 export type Vec3 = [number, number, number];
 
-export interface Part {
+export const SERVICES = ['Workspace', 'Lighting', 'ReplicatedStorage', 'ServerScriptService', 'StarterGui'] as const;
+export type ServiceName = (typeof SERVICES)[number];
+export type ClassName = ServiceName | 'Part' | 'SpawnLocation' | 'Model' | 'Folder';
+
+export const SHAPES = ['Block', 'Ball', 'Cylinder', 'Wedge'] as const;
+export type Shape = (typeof SHAPES)[number];
+
+export const MATERIALS = [
+  'Plastic', 'SmoothPlastic', 'Wood', 'WoodPlanks', 'Slate', 'Concrete', 'Brick', 'Metal',
+  'DiamondPlate', 'Grass', 'Sand', 'Fabric', 'Ice', 'Marble', 'Granite', 'Neon', 'Glass',
+] as const;
+export type Material = (typeof MATERIALS)[number];
+
+export interface PartProps {
+  shape: Shape;
+  size: Vec3;
+  position: Vec3;
+  orientation: Vec3;
+  color: string; // #rrggbb
+  material: Material;
+  transparency: number; // 0..1
+  anchored: boolean;
+  canCollide: boolean;
+}
+
+export interface Instance {
   id: string;
   name: string;
-  shape: Shape;
-  pos: Vec3;
-  size: Vec3;
-  rotY: number; // degrees
-  color: string;
-  anchored: boolean;
+  className: ClassName;
+  parent: string | null; // null only for services
+  props?: PartProps; // present for Part and SpawnLocation
 }
 
-export interface Doc {
-  parts: Part[];
+/** The whole world. `order` keeps creation order, which is also the child order. */
+export interface World {
+  byId: Record<string, Instance>;
+  order: string[];
 }
+
+export const DEFAULT_PART_SIZE: Vec3 = [4, 1, 2];
+export const BASEPLATE_SIZE: Vec3 = [512, 20, 512];
+export const MIN_SIZE = 0.05;
+export const MAX_SIZE = 2048;
 
 export const PALETTE = [
-  '#e53935', '#fb8c00', '#fdd835', '#43a047', '#00acc1',
-  '#1e88e5', '#8e24aa', '#6d4c41', '#bdbdbd', '#424242',
+  '#a3a2a5', '#f2f3f3', '#1b2a35', '#c4281c', '#da8541', '#f5cd30', '#4b974b', '#287f47',
+  '#0d69ac', '#6e99ca', '#6b327c', '#aa5500', '#7c5c46', '#e8bac8', '#ff00bf', '#00ffff',
 ];
 
 let counter = 0;
-export function newId(): string {
-  counter += 1;
-  return `p${Date.now().toString(36)}${counter}`;
+export function newId(prefix = 'i'): string {
+  counter = (counter + 1) % 1e6;
+  return `${prefix}${Date.now().toString(36)}${counter.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
 }
 
-export function makePart(shape: Shape, at: Vec3 = [0, 2, 0]): Part {
-  const size: Vec3 = shape === 'sphere' ? [2, 2, 2] : shape === 'cylinder' ? [2, 2, 2] : [4, 1.2, 2];
+export const isPartClass = (c: ClassName) => c === 'Part' || c === 'SpawnLocation';
+export const isService = (c: ClassName) => (SERVICES as readonly string[]).includes(c);
+export const isContainer = (c: ClassName) => !isPartClass(c);
+
+export function defaultProps(shape: Shape = 'Block'): PartProps {
+  const size: Vec3 = shape === 'Ball' ? [2, 2, 2] : shape === 'Cylinder' ? [2, 2, 2] : [...DEFAULT_PART_SIZE];
   return {
-    id: newId(),
-    name: shape[0].toUpperCase() + shape.slice(1),
     shape,
-    pos: [at[0], at[1], at[2]],
     size,
-    rotY: 0,
-    color: PALETTE[5],
-    anchored: true,
+    position: [0, size[1] / 2, 0],
+    orientation: [0, 0, 0],
+    color: PALETTE[0],
+    material: 'Plastic',
+    transparency: 0,
+    anchored: false, // Roblox default: new Parts are unanchored
+    canCollide: true,
   };
 }
 
-export function starterDoc(): Doc {
-  const ground: Part = {
-    ...makePart('block', [0, -0.5, 0]),
-    name: 'Baseplate',
-    size: [60, 1, 60],
-    color: '#43a047',
+export function makePart(shape: Shape = 'Block', parent = 'Workspace', patch: Partial<PartProps> = {}, name?: string): Instance {
+  return { id: newId('p'), name: name ?? 'Part', className: 'Part', parent, props: { ...defaultProps(shape), ...patch } };
+}
+
+export function makeContainer(className: 'Model' | 'Folder', parent = 'Workspace', name?: string): Instance {
+  return { id: newId(className === 'Model' ? 'm' : 'f'), name: name ?? className, className, parent };
+}
+
+/** Services use their class name as their id so paths stay stable across saves. */
+export function emptyWorld(): World {
+  const byId: Record<string, Instance> = {};
+  for (const s of SERVICES) byId[s] = { id: s, name: s, className: s, parent: null };
+  return { byId, order: [...SERVICES] };
+}
+
+export function starterWorld(): World {
+  let w = emptyWorld();
+  w = insert(w, {
+    id: 'baseplate', name: 'Baseplate', className: 'Part', parent: 'Workspace',
+    props: { ...defaultProps('Block'), size: [...BASEPLATE_SIZE], position: [0, -10, 0], color: '#5b5b5b', anchored: true, material: 'Plastic' },
+  });
+  w = insert(w, {
+    id: 'spawn', name: 'SpawnLocation', className: 'SpawnLocation', parent: 'Workspace',
+    props: { ...defaultProps('Block'), size: [12, 1, 12], position: [0, 0.5, 0], color: '#a3a2a5', anchored: true },
+  });
+  return w;
+}
+
+// ---------- low-level, immutable mutations (used by the journal) ----------
+
+export function insert(w: World, inst: Instance): World {
+  if (w.byId[inst.id]) throw new Error(`duplicate id ${inst.id}`);
+  return { byId: { ...w.byId, [inst.id]: inst }, order: [...w.order, inst.id] };
+}
+
+export function replace(w: World, inst: Instance): World {
+  if (!w.byId[inst.id]) throw new Error(`missing id ${inst.id}`);
+  return { byId: { ...w.byId, [inst.id]: inst }, order: w.order };
+}
+
+export function remove(w: World, id: string): World {
+  if (!w.byId[id]) throw new Error(`missing id ${id}`);
+  const byId = { ...w.byId };
+  delete byId[id];
+  return { byId, order: w.order.filter((x) => x !== id) };
+}
+
+// ---------- queries ----------
+
+export function children(w: World, id: string): Instance[] {
+  const out: Instance[] = [];
+  for (const k of w.order) if (w.byId[k].parent === id) out.push(w.byId[k]);
+  return out;
+}
+
+/** Descendants in depth-first pre-order (parents before children). */
+export function descendants(w: World, id: string): Instance[] {
+  const out: Instance[] = [];
+  const walk = (pid: string) => {
+    for (const c of children(w, pid)) { out.push(c); walk(c.id); }
   };
-  const step: Part = { ...makePart('block', [4, 0.6, 0]), name: 'Step', size: [4, 1.2, 4], color: '#fb8c00' };
-  return { parts: [ground, step] };
+  walk(id);
+  return out;
 }
 
-export function updatePart(doc: Doc, id: string, patch: Partial<Part>): Doc {
-  return { parts: doc.parts.map((p) => (p.id === id ? { ...p, ...patch } : p)) };
+export function isAncestor(w: World, ancestor: string, id: string): boolean {
+  let cur = w.byId[id]?.parent ?? null;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = w.byId[cur]?.parent ?? null;
+  }
+  return false;
 }
 
-export function addPart(doc: Doc, part: Part): Doc {
-  return { parts: [...doc.parts, part] };
+export function parts(w: World): Instance[] {
+  const out: Instance[] = [];
+  for (const k of w.order) {
+    const i = w.byId[k];
+    if (i.props && isPartClass(i.className)) out.push(i);
+  }
+  return out;
 }
 
-export function removePart(doc: Doc, id: string): Doc {
-  return { parts: doc.parts.filter((p) => p.id !== id) };
+/** Parts that live under Workspace (only those are rendered and simulated). */
+export function workspaceParts(w: World): Instance[] {
+  return parts(w).filter((p) => p.parent === 'Workspace' || isAncestor(w, 'Workspace', p.id));
 }
 
-export function duplicatePart(doc: Doc, id: string): { doc: Doc; newId: string | null } {
-  const src = doc.parts.find((p) => p.id === id);
-  if (!src) return { doc, newId: null };
-  const copy: Part = { ...src, id: newId(), name: src.name + ' Copy', pos: [src.pos[0] + 1, src.pos[1], src.pos[2] + 1] };
-  return { doc: addPart(doc, copy), newId: copy.id };
-}
-
-/** Undo/redo history of immutable Docs. */
-export interface History {
-  past: Doc[];
-  present: Doc;
-  future: Doc[];
-}
-
-export const newHistory = (doc: Doc): History => ({ past: [], present: doc, future: [] });
-
-export function commit(h: History, next: Doc, limit = 100): History {
-  if (next === h.present) return h;
-  return { past: [...h.past, h.present].slice(-limit), present: next, future: [] };
-}
-
-export function undo(h: History): History {
-  if (!h.past.length) return h;
-  const prev = h.past[h.past.length - 1];
-  return { past: h.past.slice(0, -1), present: prev, future: [h.present, ...h.future] };
-}
-
-export function redo(h: History): History {
-  if (!h.future.length) return h;
-  const [next, ...rest] = h.future;
-  return { past: [...h.past, h.present], present: next, future: rest };
-}
-
-export const serialize = (doc: Doc): string => JSON.stringify({ v: 1, parts: doc.parts });
-
-export function deserialize(text: string): Doc | null {
-  try {
-    const raw = JSON.parse(text);
-    if (!raw || !Array.isArray(raw.parts)) return null;
-    const parts: Part[] = [];
-    for (const p of raw.parts) {
-      if (!p || typeof p.id !== 'string' || !['block', 'sphere', 'cylinder', 'wedge'].includes(p.shape)) continue;
-      const v3 = (v: unknown, d: Vec3): Vec3 =>
-        Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && isFinite(n)) ? [v[0], v[1], v[2]] : d;
-      parts.push({
-        id: p.id,
-        name: typeof p.name === 'string' ? p.name : 'Part',
-        shape: p.shape,
-        pos: v3(p.pos, [0, 0, 0]),
-        size: v3(p.size, [2, 2, 2]).map((n) => Math.max(0.2, n)) as Vec3,
-        rotY: typeof p.rotY === 'number' && isFinite(p.rotY) ? p.rotY : 0,
-        color: typeof p.color === 'string' ? p.color : PALETTE[5],
-        anchored: p.anchored !== false,
-      });
-    }
-    return { parts };
-  } catch {
-    return null;
+/** Topmost selectable: tapping a part inside a Model selects the Model, as in Studio. */
+export function selectionRoot(w: World, id: string): string {
+  let cur = id;
+  for (;;) {
+    const p = w.byId[cur]?.parent;
+    if (!p || isService(w.byId[p].className) || w.byId[p].className === 'Folder') return cur;
+    cur = p;
   }
 }
+
+/** Axis-aligned bounds of a set of parts, using each part's rotated corners. */
+export function boundsOf(w: World, ids: string[]): { min: Vec3; max: Vec3 } | null {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  let any = false;
+  const visit = (inst: Instance) => {
+    if (!inst.props) return;
+    any = true;
+    const h = halfExtentsAABB(inst.props);
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], inst.props.position[i] - h[i]);
+      max[i] = Math.max(max[i], inst.props.position[i] + h[i]);
+    }
+  };
+  for (const id of ids) {
+    const inst = w.byId[id];
+    if (!inst) continue;
+    visit(inst);
+    for (const d of descendants(w, id)) visit(d);
+  }
+  return any ? { min, max } : null;
+}
+
+// ---------- math ----------
+
+const D2R = Math.PI / 180;
+
+/** Row-major 3x3 rotation matrix for a Roblox-style orientation (Y, then X, then Z). */
+export function rotationMatrix(o: Vec3): number[] {
+  const [x, y, z] = [o[0] * D2R, o[1] * D2R, o[2] * D2R];
+  const cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
+  // R = Ry * Rx * Rz
+  return [
+    cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx,
+    cx * sz, cx * cz, -sx,
+    -sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx,
+  ];
+}
+
+export function halfExtentsAABB(p: PartProps): Vec3 {
+  const m = rotationMatrix(p.orientation);
+  const h = [p.size[0] / 2, p.size[1] / 2, p.size[2] / 2];
+  return [0, 1, 2].map((r) => Math.abs(m[r * 3]) * h[0] + Math.abs(m[r * 3 + 1]) * h[1] + Math.abs(m[r * 3 + 2]) * h[2]) as Vec3;
+}
+
+export const clampSize = (v: number) => Math.min(MAX_SIZE, Math.max(MIN_SIZE, v));
+export const round = (v: number, dp = 3) => Math.round(v * 10 ** dp) / 10 ** dp;
